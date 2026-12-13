@@ -26,21 +26,35 @@ namespace Bu.CLASS_PAYROLL
             EmployeeUnionProfileDto profile,
             decimal statutoryBaseSalary)
         {
+            return CalculateUnion(idbl, manv, makycong, insuranceBaseSalary, policy, profile, statutoryBaseSalary, 2, MidpointRounding.ToEven);
+        }
+
+        public PayrollUnionTraceDto CalculateUnion(
+            decimal idbl,
+            decimal manv,
+            decimal makycong,
+            decimal insuranceBaseSalary,
+            UnionPolicyDto policy,
+            EmployeeUnionProfileDto profile,
+            decimal statutoryBaseSalary,
+            int roundingDecimals,
+            MidpointRounding roundingMode)
+        {
             if (policy == null) throw new ArgumentNullException(nameof(policy));
             if (profile == null) throw new ArgumentNullException(nameof(profile));
 
             // Decision 61/QD-TLD 2025: 0.5% capped at 10% statutory base salary
-            decimal maxCap = Math.Round(policy.CAP_PERCENT_STATUTORY_BASE_SALARY * statutoryBaseSalary, 2);
+            decimal maxCap = Money.Round(policy.CAP_PERCENT_STATUTORY_BASE_SALARY * statutoryBaseSalary, roundingDecimals, roundingMode);
 
             decimal tienDoanPhiNld = 0m;
             if (profile.LA_DOAN_VIEN == 1)
             {
-                decimal rawDoanPhi = Math.Round(insuranceBaseSalary * policy.TY_LE_DOAN_PHI_NLD, 2);
+                decimal rawDoanPhi = Money.Round(insuranceBaseSalary * policy.TY_LE_DOAN_PHI_NLD, roundingDecimals, roundingMode);
                 tienDoanPhiNld = Math.Min(rawDoanPhi, maxCap);
             }
 
             // Decree 105/2026/ND-CP: 2% employer contribution on total social insurance payroll base
-            decimal tienKpcdNsdld = Math.Round(insuranceBaseSalary * policy.KINH_PHI_CONG_DOAN_NSDLD, 2);
+            decimal tienKpcdNsdld = Money.Round(insuranceBaseSalary * policy.KINH_PHI_CONG_DOAN_NSDLD, roundingDecimals, roundingMode);
 
             return new PayrollUnionTraceDto
             {

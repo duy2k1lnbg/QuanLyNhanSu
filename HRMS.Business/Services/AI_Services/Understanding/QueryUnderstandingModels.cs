@@ -77,6 +77,9 @@ namespace Bu.Services.AI_Services.Core
         public string OriginalQuestion { get; set; }
         public string NormalizedQuestion { get; set; }
         public string ResolvedQuestion { get; set; }
+        // User-supplied topic only, never an assistant answer or a source of facts.
+        public string PolicyTopic { get; set; }
+        public string PolicyQuery { get; set; }
 
         public string Domain { get; set; } // "EMPLOYEE", "ATTENDANCE", "OVERTIME", "INSURANCE", "ADVANCE", "ALLOWANCE", "PAYROLL", "CONTRACT", "SALARY_CHANGE", "GENERAL"
         public string Operation { get; set; } // "LOOKUP", "LIST", "COUNT", "SUM", "RANK", "COMPARE", "SELF"

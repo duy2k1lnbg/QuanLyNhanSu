@@ -1,28 +1,29 @@
 using System;
+using Bu.CLASS_SYSTEM;
 
 namespace Bu.CLASS_PAYROLL
 {
-    public class PolicyNotFoundException : Exception
+    public class PolicyNotFoundException : BusinessException
     {
         public string PolicyType { get; }
         public DateTime EffectiveDate { get; }
 
         public PolicyNotFoundException(string policyType, DateTime effectiveDate)
-            : base($"No active policy of type '{policyType}' found for effective date {effectiveDate:yyyy-MM-dd}.")
+            : base(PayrollIssueCatalog.P04, PayrollIssueCatalog.PolicyMissing(policyType, effectiveDate).ToString())
         {
             PolicyType = policyType;
             EffectiveDate = effectiveDate;
         }
     }
 
-    public class AmbiguousPolicyException : Exception
+    public class AmbiguousPolicyException : BusinessException
     {
         public string PolicyType { get; }
         public DateTime EffectiveDate { get; }
         public int MatchCount { get; }
 
         public AmbiguousPolicyException(string policyType, DateTime effectiveDate, int matchCount)
-            : base($"Ambiguous policy resolution: found {matchCount} active policies of type '{policyType}' for effective date {effectiveDate:yyyy-MM-dd}.")
+            : base(PayrollIssueCatalog.P05, PayrollIssueCatalog.PolicyAmbiguous(policyType, effectiveDate, matchCount).ToString())
         {
             PolicyType = policyType;
             EffectiveDate = effectiveDate;

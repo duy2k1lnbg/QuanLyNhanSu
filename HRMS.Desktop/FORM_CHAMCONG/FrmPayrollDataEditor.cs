@@ -20,6 +20,9 @@ namespace QLyNSu.FORM_CHAMCONG
         private readonly int _period;
         private readonly decimal? _employee;
         private readonly DateTime? _day;
+        private readonly decimal? _focusRecordId;
+        private readonly string _initialTable;
+        private bool _appliedInitialFocus;
         private readonly ComboBoxEdit _sections = new ComboBoxEdit { Dock = DockStyle.Fill };
         private readonly GridControl _grid = new GridControl { Dock = DockStyle.Fill };
         private readonly GridView _view;
@@ -31,6 +34,7 @@ namespace QLyNSu.FORM_CHAMCONG
         private readonly SimpleButton _add = new SimpleButton { Text = "Thêm bản mới", Width = 128, Height = 36 };
         private readonly SimpleButton _edit = new SimpleButton { Text = "Sửa dòng đã chọn", Width = 142, Height = 36 };
         private readonly SimpleButton _preview = new SimpleButton { Text = "Kiểm tra dữ liệu", Width = 140, Height = 36 };
+        private readonly SimpleButton _confirmProfiles = new SimpleButton { Text = "Xác nhận hồ sơ tự sinh", Width = 195, Height = 36, Visible = false };
         private readonly LabelControl _notice = new LabelControl { Dock = DockStyle.Top, AutoSizeMode = LabelAutoSizeMode.None, Padding = new Padding(12, 8, 12, 8) };
         private readonly LabelControl _feedback = new LabelControl { Dock = DockStyle.Top, AutoSizeMode = LabelAutoSizeMode.None, Padding = new Padding(12, 8, 12, 8), Visible = false };
         private readonly GroupControl _listGroup = new GroupControl { Text = "Danh sách", Dock = DockStyle.Fill, Padding = new Padding(8) };
@@ -42,13 +46,18 @@ namespace QLyNSu.FORM_CHAMCONG
         private readonly List<TableLayoutPanel> _cards = new List<TableLayoutPanel>();
         private PayrollDataPage _page;
         private Dictionary<string, object> _original;
-        private bool _loading, _dirty, _busy;
+        private bool _loading, _dirty, _busy, _fittingFields;
         private int _selectedRow = -1;
         private sealed class Option { public object Value; public string Caption; public override string ToString() => TranslationManager.Translate(Caption); }
 
         public FrmPayrollDataEditor(int period, string initialTable, decimal? employee = null, DateTime? day = null)
+            : this(period, initialTable, employee, day, null)
         {
-            _period = period; _employee = employee; _day = day;
+        }
+
+        public FrmPayrollDataEditor(int period, string initialTable, decimal? employee, DateTime? day, decimal? focusRecordId)
+        {
+            _period = period; _employee = employee; _day = day; _focusRecordId = focusRecordId; _initialTable = initialTable;
             Text = TranslationManager.Translate("Chuẩn bị dữ liệu tính lương") + " - " + period;
             Font = new Font("Segoe UI", 9.5f);
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -74,6 +83,8 @@ namespace QLyNSu.FORM_CHAMCONG
             _view.Appearance.Row.Options.UseTextOptions = true;
             DesktopTypography.Grid(_view);
             _view.CustomColumnDisplayText += DisplayCell;
+            _view.RowStyle += View_RowStyle;
+            _view.SelectionChanged += (s, e) => { if (!_loading) SyncConfirmProfilesButton(); };
             _view.FocusedRowChanged += (s, e) => {
                 if (_loading || _page == null) return;
                 if (!Discard()) { _loading = true; try { _view.FocusedRowHandle = _selectedRow; } finally { _loading = false; } return; }
@@ -87,7 +98,7 @@ namespace QLyNSu.FORM_CHAMCONG
             var footer = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, Padding = new Padding(0, 10, 0, 0) };
             var refresh = new SimpleButton { Text = "Tải lại", Width = 94, Height = 36 };
             var close = new SimpleButton { Text = "Đóng", Width = 88, Height = 36 };
-            footer.Controls.AddRange(new Control[] { _save, _preview, _add, _approve, _reject, refresh, close });
+            footer.Controls.AddRange(new Control[] { _save, _preview, _add, _confirmProfiles, _approve, _reject, refresh, close });
             _save.Appearance.Font = new Font(Font, FontStyle.Bold); _save.Appearance.Options.UseFont = true;
             Controls.Add(_split); Controls.Add(_feedback); Controls.Add(_notice); Controls.Add(header); Controls.Add(footer);
             _notice.Appearance.TextOptions.WordWrap = _feedback.Appearance.TextOptions.WordWrap = DevExpress.Utils.WordWrap.Wrap;
@@ -110,8 +121,9 @@ namespace QLyNSu.FORM_CHAMCONG
             _save.Click += async (s, e) => await Guard(() => Save(), "lưu dữ liệu");
             _approve.Click += async (s, e) => await Guard(() => Decide(true), "phê duyệt yêu cầu");
             _reject.Click += async (s, e) => await Guard(() => Decide(false), "từ chối yêu cầu");
+            _confirmProfiles.Click += async (s, e) => await Guard(ConfirmSelectedProfiles, "xác nhận hồ sơ tự sinh");
             FormClosing += (s, e) => { if (!Discard()) e.Cancel = true; };
-            _scroll.SizeChanged += (s, e) => FitFields();
+            _scroll.SizeChanged += (s, e) => { if (!_loading) FitFields(); };
             _split.SizeChanged += (s, e) => { if (_split.Width >= 760) _split.SplitterDistance = Math.Max(280, Math.Min(_split.Width - 448, (int)(_split.Width * .40))); };
             _grid.SizeChanged += (s, e) => ConfigureColumns();
             TranslationManager.Translate(this); DesktopTypography.Apply(this);
@@ -169,6 +181,7 @@ namespace QLyNSu.FORM_CHAMCONG
         private void ApplyPage(PayrollDataPage page, Dictionary<string, DataTable> lookups)
         {
             _loading = true;
+            _view.BeginUpdate();
             try {
                 _page = page; _employeeNames.Clear();
                 DataTable employeeLookup;
@@ -178,6 +191,7 @@ namespace QLyNSu.FORM_CHAMCONG
                 foreach (DevExpress.XtraEditors.Repository.RepositoryItem old in _grid.RepositoryItems.Cast<DevExpress.XtraEditors.Repository.RepositoryItem>().ToArray()) old.Dispose();
                 _grid.RepositoryItems.Clear();
                 foreach (DevExpress.XtraGrid.Columns.GridColumn column in _view.Columns) {
+                    if (column.FieldName == "DX$CheckboxSelectorColumn") continue;
                     column.Caption = Caption(column.FieldName);
                     DataTable lookupData;
                     if (lookups.TryGetValue(column.FieldName, out lookupData) && lookupData != null) {
@@ -189,43 +203,57 @@ namespace QLyNSu.FORM_CHAMCONG
                     if (page.Fields.Any(f => f.Name == column.FieldName && f.Type == "DATE")) { column.DisplayFormat.FormatType = DevExpress.Utils.FormatType.DateTime; column.DisplayFormat.FormatString = "dd/MM/yyyy"; }
                 }
                 ConfigureColumns();
-                _reason.Parent?.Controls.Remove(_reason);
-                foreach (Control old in _fields.Controls.Cast<Control>().ToArray()) old.Dispose();
-                _fields.Controls.Clear(); _fields.RowStyles.Clear(); _fields.RowCount = 0; _editors.Clear(); _cards.Clear();
-                foreach (var field in page.Fields) {
-                    if (page.Section.IsRequest && new[] { "THOIDIEM_VAO_MOI", "THOIDIEM_RA_MOI", "BATDAU_DANGKY", "KETTHUC_DANGKY", "BATDAU_NGHI", "KETTHUC_NGHI", "GIAY_NGHI", "NGUON_CHI_TRA", "LOAI_HUONG_CONG" }.Contains(field.Name)) field.Required = true;
-                    BaseEdit editor; DataTable lookupData;
-                    if (lookups.TryGetValue(field.Name, out lookupData) && lookupData != null) {
-                        var lookup = new LookUpEdit { Dock = DockStyle.Fill };
-                        lookup.Properties.DataSource = lookupData; lookup.Properties.DisplayMember = "LABEL"; lookup.Properties.ValueMember = "ID";
-                        lookup.Properties.NullText = TranslationManager.Translate("Chọn...");
-                        lookup.Properties.Columns.Add(new DevExpress.XtraEditors.Controls.LookUpColumnInfo("ID") { Visible = false });
-                        lookup.Properties.Columns.Add(new DevExpress.XtraEditors.Controls.LookUpColumnInfo("LABEL", TranslationManager.Translate("Lựa chọn")));
-                        editor = lookup;
-                    } else if (field.Type == "DATE") {
-                        var date = new DateEdit { Dock = DockStyle.Fill };
-                        date.Properties.AllowNullInput = DevExpress.Utils.DefaultBoolean.True;
-                        date.Properties.Mask.EditMask = IsDateTime(field.Name) ? "dd/MM/yyyy HH:mm" : "dd/MM/yyyy";
-                        date.Properties.Mask.UseMaskAsDisplayFormat = true;
-                        date.Properties.VistaEditTime = IsDateTime(field.Name) ? DevExpress.Utils.DefaultBoolean.True : DevExpress.Utils.DefaultBoolean.False;
-                        editor = date;
-                    } else if (Options(field.Name, page.Section) != null) {
-                        var combo = new ComboBoxEdit { Dock = DockStyle.Fill };
-                        combo.Properties.TextEditStyle = DevExpress.XtraEditors.Controls.TextEditStyles.DisableTextEditor;
-                        combo.Properties.Items.AddRange(Options(field.Name, page.Section)); editor = combo;
-                    } else editor = new TextEdit { Dock = DockStyle.Fill };
-                    editor.Properties.Appearance.Font = Font; editor.Properties.Appearance.Options.UseFont = true;
-                    editor.EditValueChanged += (s, e) => { if (!_loading) _dirty = true; };
-                    _editors[field.Name] = editor;
-                    AddField(Caption(field.Name) + (field.Required ? " *" : ""), editor);
-                }
-                AddReason();
+                _fields.SuspendLayout();
+                try {
+                    _reason.Parent?.Controls.Remove(_reason);
+                    foreach (Control old in _fields.Controls.Cast<Control>().ToArray()) old.Dispose();
+                    _fields.Controls.Clear(); _fields.RowStyles.Clear(); _fields.RowCount = 0; _editors.Clear(); _cards.Clear();
+                    foreach (var field in page.Fields) {
+                        if (page.Section.IsRequest && new[] { "THOIDIEM_VAO_MOI", "THOIDIEM_RA_MOI", "BATDAU_DANGKY", "KETTHUC_DANGKY", "BATDAU_NGHI", "KETTHUC_NGHI", "GIAY_NGHI", "NGUON_CHI_TRA", "LOAI_HUONG_CONG" }.Contains(field.Name)) field.Required = true;
+                        BaseEdit editor; DataTable lookupData;
+                        if (lookups.TryGetValue(field.Name, out lookupData) && lookupData != null) {
+                            var lookup = new LookUpEdit { Dock = DockStyle.Fill };
+                            lookup.Properties.DataSource = lookupData; lookup.Properties.DisplayMember = "LABEL"; lookup.Properties.ValueMember = "ID";
+                            lookup.Properties.NullText = TranslationManager.Translate("Chọn...");
+                            lookup.Properties.Columns.Add(new DevExpress.XtraEditors.Controls.LookUpColumnInfo("ID") { Visible = false });
+                            lookup.Properties.Columns.Add(new DevExpress.XtraEditors.Controls.LookUpColumnInfo("LABEL", TranslationManager.Translate("Lựa chọn")));
+                            editor = lookup;
+                        } else if (field.Type == "DATE") {
+                            var date = new DateEdit { Dock = DockStyle.Fill };
+                            date.Properties.AllowNullInput = DevExpress.Utils.DefaultBoolean.True;
+                            date.Properties.Mask.EditMask = IsDateTime(field.Name) ? "dd/MM/yyyy HH:mm" : "dd/MM/yyyy";
+                            date.Properties.Mask.UseMaskAsDisplayFormat = true;
+                            date.Properties.VistaEditTime = IsDateTime(field.Name) ? DevExpress.Utils.DefaultBoolean.True : DevExpress.Utils.DefaultBoolean.False;
+                            editor = date;
+                        } else if (Options(field.Name, page.Section) != null) {
+                            var combo = new ComboBoxEdit { Dock = DockStyle.Fill };
+                            combo.Properties.TextEditStyle = DevExpress.XtraEditors.Controls.TextEditStyles.DisableTextEditor;
+                            combo.Properties.Items.AddRange(Options(field.Name, page.Section)); editor = combo;
+                        } else editor = new TextEdit { Dock = DockStyle.Fill };
+                        editor.Properties.Appearance.Font = Font; editor.Properties.Appearance.Options.UseFont = true;
+                        editor.EditValueChanged += (s, e) => { if (!_loading) _dirty = true; };
+                        _editors[field.Name] = editor;
+                        AddField(Caption(field.Name) + (field.Required ? " *" : ""), editor);
+                    }
+                    AddReason();
+                } finally { _fields.ResumeLayout(true); }
                 _notice.Text = TranslationManager.Translate(page.Section.IsAnomaly ? "Chọn bất thường để xem căn cứ. Chỉ xác nhận Không tính đối với khoảng ngoài ca/tăng ca chưa duyệt; các lỗi khác cần sửa dữ liệu nguồn rồi công bố lại." : page.Section.IsAttendanceConfiguration ? "Giữ nguyên phiên bản đã công bố. Tạo bản Nháp, nhập khung giờ rồi Công bố. Khoảng qua đêm dùng phút lớn hơn 1440." : page.Section.IsRequest ? "Đơn mới chờ duyệt. Nhập căn cứ trước khi duyệt hoặc từ chối; không tự duyệt đơn của mình. Sau đó công bố lại công." : page.Section.IsSchedule ? "Sửa phân ca tạo phiên bản thay thế và giữ lịch cũ. Sau khi lưu cần công bố lại cả kỳ." : PayrollPreparationDataService.IsReusableEmployeeProfile(page.Section) || page.Section.Table=="TB_NGUOI_PHU_THUOC" || page.Section.Table=="TB_DANG_KY_GIAM_TRU_NPT" ? "Hồ sơ dùng chung toàn hệ thống, không nhập lại mỗi tháng. Để trống ngày hết hiệu lực nếu chưa hết hạn. Sửa hồ sơ của kỳ còn mở cần tính lại lương; kỳ đã chốt được bảo vệ. Dấu * là bắt buộc." : "Dấu * là bắt buộc. Hồ sơ đã dùng tính lương được bảo vệ; thêm phiên bản mới khi cần thay đổi. Tỷ lệ 0,08 tương ứng 8%.");
                 _listGroup.Text = TranslationManager.Translate("Danh sách") + " (" + page.Rows.Rows.Count + ")";
-                _view.FocusedRowHandle = page.Rows.Rows.Count > 0 ? 0 : -1;
-                if (page.Rows.Rows.Count > 0) BindSelected(); else Bind(null);
+                bool isProfileTable = ProfileTypeOf(page.Section.Table) != null;
+                _view.OptionsSelection.MultiSelect = isProfileTable;
+                _view.OptionsSelection.MultiSelectMode = GridMultiSelectMode.RowSelect;
+                int targetHandle = page.Rows.Rows.Count > 0 ? 0 : -1;
+                if (!_appliedInitialFocus && _focusRecordId.HasValue && page.Section.Table == _initialTable && page.Rows.Rows.Count > 0)
+                {
+                    int found = FindRowHandleById(PayrollPreparationDataService.Key(page.Section), _focusRecordId.Value);
+                    if (found >= 0) targetHandle = found;
+                    _appliedInitialFocus = true;
+                }
+                _view.FocusedRowHandle = targetHandle;
+                if (targetHandle >= 0) { if (_focusRecordId.HasValue) _view.MakeRowVisible(targetHandle); BindSelected(); } else Bind(null);
+                SyncConfirmProfilesButton();
                 _scroll.AutoScrollPosition = Point.Empty; FitFields();
-            } finally { _loading = false; }
+            } finally { _view.EndUpdate(); _loading = false; }
         }
 
         private void ConfigureColumns()
@@ -233,10 +261,12 @@ namespace QLyNSu.FORM_CHAMCONG
             if (_page == null) return;
             string[] preferred = _page.Section.IsAnomaly ? new[] { "MANV", "NGAY", "MA_LOI" }
                 : _page.Section.IsRequest ? new[] { "MANV", "NGAY", "TUNGAY", "TRANGTHAI" }
+                : ProfileTypeOf(_page.Section.Table) != null ? new[] { "MANV", "DATA_ORIGIN", "NGAY_BAT_DAU", "NGAY_GIA_NHAP", "NGAY_HIEU_LUC", "TRANG_THAI" }
                 : new[] { "MANV", "HO_TEN", "TEN_CHINH_SACH", "TEN_PHIENBAN", "NGAY_HIEU_LUC", "NGAY", "TRANG_THAI_HO_SO", "TRANG_THAI" };
             var visible = preferred.Where(f => _view.Columns.ColumnByFieldName(f) != null).Take(_grid.Width < 460 ? 3 : 4).ToList();
             if (visible.Count == 0) visible = _page.Fields.Select(f => f.Name).Take(3).ToList();
             foreach (DevExpress.XtraGrid.Columns.GridColumn column in _view.Columns) {
+                if (column.FieldName == "DX$CheckboxSelectorColumn") continue;
                 column.Visible = visible.Contains(column.FieldName);
                 column.AppearanceCell.TextOptions.WordWrap = DevExpress.Utils.WordWrap.Wrap;
                 column.AppearanceCell.TextOptions.HAlignment = DevExpress.Utils.HorzAlignment.Near;
@@ -255,6 +285,10 @@ namespace QLyNSu.FORM_CHAMCONG
             if (args.Value == null || args.Value == DBNull.Value || _page == null) return;
             if (args.Column.FieldName == "MANV") {
                 string name; if (_employeeNames.TryGetValue(Convert.ToString(args.Value, CultureInfo.InvariantCulture), out name)) args.DisplayText = name;
+                return;
+            }
+            if (args.Column.FieldName == "DATA_ORIGIN") {
+                args.DisplayText = FormatDataOrigin(Convert.ToString(args.Value, CultureInfo.InvariantCulture));
                 return;
             }
             var options = Options(args.Column.FieldName, _page.Section);
@@ -288,17 +322,21 @@ namespace QLyNSu.FORM_CHAMCONG
 
         private void FitFields()
         {
-            if (_cards.Count == 0 || _scroll.ClientSize.Width < 100) return;
-            int width = Math.Max(160, (_scroll.ClientSize.Width - 48) / 2);
-            for (int row = 0; row < (_cards.Count + 1) / 2; row++) {
-                int height = 24;
-                foreach (var card in _cards.Skip(row * 2).Take(2)) {
-                    var label = card.GetControlFromPosition(0, 0);
-                    height = Math.Max(height, TextRenderer.MeasureText(label.Text, Font, new Size(width, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPadding).Height + 4);
+            if (_fittingFields || _cards.Count == 0 || _scroll.ClientSize.Width < 100) return;
+            _fittingFields = true;
+            _fields.SuspendLayout();
+            try {
+                int width = Math.Max(160, (_scroll.ClientSize.Width - 48) / 2);
+                for (int row = 0; row < (_cards.Count + 1) / 2; row++) {
+                    int height = 24;
+                    foreach (var card in _cards.Skip(row * 2).Take(2)) {
+                        var label = card.GetControlFromPosition(0, 0);
+                        height = Math.Max(height, TextRenderer.MeasureText(label.Text, Font, new Size(width, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPadding).Height + 4);
+                    }
+                    foreach (var card in _cards.Skip(row * 2).Take(2)) card.RowStyles[0].Height = height;
+                    _fields.RowStyles[row].Height = height + 48;
                 }
-                foreach (var card in _cards.Skip(row * 2).Take(2)) card.RowStyles[0].Height = height;
-                _fields.RowStyles[row].Height = height + 48;
-            }
+            } finally { _fields.ResumeLayout(true); _fittingFields = false; }
         }
 
         private void BindSelected()
@@ -392,6 +430,117 @@ namespace QLyNSu.FORM_CHAMCONG
             _dirty = false; await LoadSection();
         }
 
+        private static string ProfileTypeOf(string table)
+        {
+            switch (table)
+            {
+                case "TB_NHANVIEN_BAOHIEM_THAM_GIA": return PayrollProfileTypes.Insurance;
+                case "TB_NHANVIEN_CONG_DOAN_THAM_GIA": return PayrollProfileTypes.Union;
+                case "TB_NHANVIEN_THUE": return PayrollProfileTypes.Tax;
+                default: return null;
+            }
+        }
+
+        private static string FormatDataOrigin(string raw)
+        {
+            string val = (raw ?? "").Trim();
+            if (string.Equals(val, PayrollProfileOrigins.GeneratedFromContract, StringComparison.OrdinalIgnoreCase))
+                return TranslationManager.Translate("Tự sinh theo HĐ");
+            if (string.Equals(val, PayrollProfileOrigins.ConfirmedByHr, StringComparison.OrdinalIgnoreCase))
+                return TranslationManager.Translate("Nhân sự xác nhận");
+            if (string.Equals(val, PayrollProfileOrigins.Unspecified, StringComparison.OrdinalIgnoreCase))
+                return TranslationManager.Translate("Chưa rõ");
+            return val;
+        }
+
+        private int FindRowHandleById(string keyColumn, decimal targetId)
+        {
+            if (string.IsNullOrWhiteSpace(keyColumn) || _page?.Rows == null || !_page.Rows.Columns.Contains(keyColumn)) return -1;
+            for (int h = 0; h < _view.RowCount; h++)
+            {
+                var row = _view.GetDataRow(h);
+                if (row == null || row[keyColumn] == DBNull.Value) continue;
+                if (decimal.TryParse(Convert.ToString(row[keyColumn], CultureInfo.InvariantCulture), NumberStyles.Any, CultureInfo.InvariantCulture, out decimal id) && id == targetId)
+                    return h;
+            }
+            return -1;
+        }
+
+        private void View_RowStyle(object sender, RowStyleEventArgs e)
+        {
+            if (!_focusRecordId.HasValue || _page == null || _page.Section.Table != _initialTable || e.RowHandle < 0) return;
+            string keyCol = PayrollPreparationDataService.Key(_page.Section);
+            var row = _view.GetDataRow(e.RowHandle);
+            if (row == null || !row.Table.Columns.Contains(keyCol) || row[keyCol] == DBNull.Value) return;
+            if (decimal.TryParse(Convert.ToString(row[keyCol], CultureInfo.InvariantCulture), NumberStyles.Any, CultureInfo.InvariantCulture, out decimal id) && id == _focusRecordId.Value)
+            {
+                e.Appearance.BackColor = Color.FromArgb(255, 249, 219);
+                e.Appearance.Font = new Font(e.Appearance.Font, FontStyle.Bold);
+                e.HighPriority = true;
+            }
+        }
+
+        private List<decimal> SelectedProfileIds()
+        {
+            var ids = new List<decimal>();
+            if (_page == null) return ids;
+            string keyCol = PayrollPreparationDataService.Key(_page.Section);
+            if (!_page.Rows.Columns.Contains(keyCol)) return ids;
+            foreach (int h in _view.GetSelectedRows())
+            {
+                if (h < 0) continue;
+                var row = _view.GetDataRow(h);
+                if (row != null && row[keyCol] != DBNull.Value && decimal.TryParse(Convert.ToString(row[keyCol], CultureInfo.InvariantCulture), NumberStyles.Any, CultureInfo.InvariantCulture, out decimal id))
+                    ids.Add(id);
+            }
+            if (ids.Count == 0)
+            {
+                var focused = _view.GetFocusedDataRow();
+                if (focused != null && focused[keyCol] != DBNull.Value && decimal.TryParse(Convert.ToString(focused[keyCol], CultureInfo.InvariantCulture), NumberStyles.Any, CultureInfo.InvariantCulture, out decimal id))
+                    ids.Add(id);
+            }
+            return ids.Distinct().ToList();
+        }
+
+        private void SyncConfirmProfilesButton()
+        {
+            string profileType = _page == null ? null : ProfileTypeOf(_page.Section.Table);
+            bool visible = profileType != null;
+            _confirmProfiles.Visible = visible;
+            if (!visible) return;
+            var ids = SelectedProfileIds();
+            _confirmProfiles.Enabled = !_busy && UserSession.CanAdd("F_CC_BANGLUONG") && ids.Count > 0;
+            _confirmProfiles.Text = ids.Count > 0
+                ? TranslationManager.Translate("Xác nhận hồ sơ tự sinh") + $" ({ids.Count})"
+                : TranslationManager.Translate("Xác nhận hồ sơ tự sinh");
+        }
+
+        private async Task ConfirmSelectedProfiles()
+        {
+            if (_page == null) return;
+            string profileType = ProfileTypeOf(_page.Section.Table);
+            if (profileType == null) return;
+            if (!UserSession.CanAdd("F_CC_BANGLUONG"))
+                throw new UnauthorizedAccessException(TranslationManager.Translate("Cần quyền Thêm chức năng Bảng lương (F_CC_BANGLUONG) để xác nhận hồ sơ tự sinh."));
+            var ids = SelectedProfileIds();
+            if (ids.Count == 0) return;
+
+            if (XtraMessageBox.Show(this,
+                TranslationManager.Translate($"Xác nhận {ids.Count} hồ sơ đã chọn (chuyển nguồn từ Tự sinh theo HĐ sang Nhân sự xác nhận)? Các giá trị hồ sơ được giữ nguyên."),
+                TranslationManager.Translate("Xác nhận hồ sơ tự sinh"),
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                return;
+
+            decimal actorId = UserSession.CurrentUser.IDUSER;
+            int changed = await FormDataLoader.ReadAsync(this, () =>
+                new PayrollProfileGenerationService().ConfirmProfiles(profileType, ids, actorId));
+            await LoadSection();
+            if (changed > 0)
+                Feedback($"Đã xác nhận {changed}/{ids.Count} hồ sơ tự sinh (đổi nguồn sang Nhân sự xác nhận).", true);
+            else
+                Feedback("Không có hồ sơ nào được cập nhật (chỉ hồ sơ có nguồn Tự sinh theo HĐ mới cần xác nhận).", false);
+        }
+
         private static bool IsDateTime(string field)=>field.StartsWith("BATDAU_") || field.StartsWith("KETTHUC_") || field.StartsWith("THOIDIEM_");
         private static Option[] Options(string field,PayrollDataSection section)
         {
@@ -477,6 +626,8 @@ namespace QLyNSu.FORM_CHAMCONG
             Labels["HESO_THUVIEC"]="Hệ số lương thử việc";
             Labels["LA_BAN_DEM"]="Làm ban đêm";
             Labels["CO_OT_BAN_NGAY_TRUOC"]="Có tăng ca ban ngày trước";
+            Labels["DATA_ORIGIN"]="Nguồn";
+            Labels["SOURCE_NOTE"]="Ghi chú nguồn";
         }
         public static string Caption(string field)=>TranslationManager.Translate(Labels.TryGetValue(field,out string label)?label:field);
     }

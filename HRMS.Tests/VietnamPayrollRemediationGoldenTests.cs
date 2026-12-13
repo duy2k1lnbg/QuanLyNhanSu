@@ -492,6 +492,7 @@ namespace Bu.Tests
         [Explicit("Requires Phase 2A schema migration applied to Oracle DB")]
         public void INT_01_ExecuteFullPayrollRecalculation_Period202602_SucceedsForAllEmployees()
         {
+            HRMS.Tests.TestTargetGuard.EnsureSafeToMutate("Tính lương ghi TB_BANGLUONG (có thể xóa phiếu của NV bị bỏ qua)");
             var engine = new PayrollEngine();
             var run = engine.ExecuteFullPayrollRecalculation(2026, 2, "UNIT_TEST");
             Assert.AreEqual("SUCCESS", run.STATUS, run.ERROR_SUMMARY);
@@ -504,6 +505,7 @@ namespace Bu.Tests
         [Explicit("Requires Phase 2A schema migration applied to Oracle DB")]
         public void INT_02_ExecuteFullPayrollRecalculation_Period202601_SucceedsForAllEmployees()
         {
+            HRMS.Tests.TestTargetGuard.EnsureSafeToMutate("Tính lương ghi TB_BANGLUONG (có thể xóa phiếu của NV bị bỏ qua)");
             var engine = new PayrollEngine();
             var run = engine.ExecuteFullPayrollRecalculation(2026, 1, "UNIT_TEST");
             Assert.AreEqual("SUCCESS", run.STATUS, run.ERROR_SUMMARY);

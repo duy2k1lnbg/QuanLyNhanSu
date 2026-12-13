@@ -38,7 +38,7 @@ namespace HRMS.Tests
         public void Test_01_InspectAllPolicyGroups_LiveDb_DiagnosesObjectNotFoundWithExactTablesAndRefId()
         {
             // ACT: Inspect all policy groups against live DB
-            var results = PolicyResolver.InspectAllPolicyGroups(DateTime.Today);
+            var results = PayrollValidator.InspectPolicyGroups(DateTime.Today);
 
             // ASSERT: We expect all 4 groups to be evaluated independently
             Assert.That(results, Is.Not.Null);
@@ -70,7 +70,7 @@ namespace HRMS.Tests
             Assert.That(tax.PrimaryTable, Is.EqualTo("TB_THUE_TNCN_CHINH_SACH"));
 
             // IsPolicySchemaAvailable should return false with details
-            bool isAvailable = PolicyResolver.IsPolicySchemaAvailable(out string missingDetails);
+            bool isAvailable = PayrollValidator.IsPolicySchemaAvailable(out string missingDetails);
             Assert.That(isAvailable, Is.False);
             Assert.That(missingDetails, Does.Contain("TB_CHINH_SACH_LUONG"));
             Assert.That(missingDetails, Does.Contain("TB_CHINH_SACH_BHXH"));
@@ -187,7 +187,7 @@ namespace HRMS.Tests
         public void Test_05_SaveBehavior_AllowanceUpdate_IndependentOfMissingPolicySchema()
         {
             // Verify that policy schema is missing on live DB
-            bool isPolicyReady = PolicyResolver.IsPolicySchemaAvailable(out _);
+            bool isPolicyReady = PayrollValidator.IsPolicySchemaAvailable(out _);
             Assert.That(isPolicyReady, Is.False, "Policy schema must be missing to test decoupled behavior.");
 
             // Even when policy schema is missing, updating allowance catalog MUST succeed

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Linq;
@@ -137,7 +137,7 @@ namespace Bu.Services.AI_Services.Core
                 var lease = _conversationManager.Begin(ctx.UserId,result.ConversationId,expectedConversationVersion,ctx.Fingerprint());
                 string generalHistory = string.Join("\n", lease.GeneralHistory.Select(m => m.Role + ": " + m.Content));
                 if (generalHistory.Length > 4000) generalHistory = generalHistory.Substring(generalHistory.Length - 4000);
-                string businessHistory = lease.Previous == null ? null : Newtonsoft.Json.JsonConvert.SerializeObject(new { lease.Previous.Domain, lease.Previous.Operation, lease.Previous.Metric, lease.Previous.Time });
+                string businessHistory = lease.Previous == null ? null : Newtonsoft.Json.JsonConvert.SerializeObject(new { lease.Previous.Domain, lease.Previous.Operation, lease.Previous.Metric, lease.Previous.Time, lease.Previous.PolicyTopic });
                 AiRequestTrace.Record("HISTORY", "Nạp lịch sử riêng của phiên và quyền hiện tại", new { generalTurns = lease.GeneralHistory.Count, generalChars = generalHistory.Length, businessContext = lease.Previous != null, previousBusinessAnswersExcluded = true }, new { generalHistory = lease.GeneralHistory.Select(m => new { m.Role, m.Domain, content = AiRequestTrace.RedactText(m.Content) }).ToArray(), resolvedBusinessContext = businessHistory });
                 result.ConversationVersion = lease.Version;
                 QueryUnderstandingResult understood = null;
@@ -151,6 +151,18 @@ namespace Bu.Services.AI_Services.Core
                     if (lease.Pending == null || lease.Previous == null || clarificationId != lease.Pending.ClarificationId || !expectedConversationVersion.HasValue) return error("error","Lựa chọn không thuộc phiên làm rõ hiện tại.",409);
                     understood = lease.Previous; understood.Clarification = lease.Pending;
                     if (!_clarificationPolicy.ApplyOptionSelection(understood,optionToken,lease.Pending.Field)) return error("error","Mã lựa chọn không hợp lệ.",409);
+                }
+                else if (lease.Pending?.Field == "REFERENCE_TOPIC")
+                {
+                    if (clarificationId != null && clarificationId != lease.Pending.ClarificationId)
+                        return error("error","Phiên làm rõ đã thay đổi.",409);
+                    understood = _understandingService.UnderstandQuery(question,ctx);
+                }
+                else if (lease.Pending?.Field == "POLICY_TOPIC" && lease.Previous != null)
+                {
+                    if (clarificationId != null && clarificationId != lease.Pending.ClarificationId)
+                        return error("error","Phiên làm rõ đã thay đổi.",409);
+                    understood = _understandingService.UnderstandQuery(question,ctx,lease.Previous,lease.Pending);
                 }
                 else if (lease.Pending != null && lease.Previous != null)
                 {
@@ -335,7 +347,7 @@ namespace Bu.Services.AI_Services.Core
                         AiRequestTrace.Record("FALLBACK", "Mô hình chat chưa phản hồi; không tạo câu trả lời mẫu sai yêu cầu", new { reason = "llm_unavailable_or_timeout" });
                         rendered = new RenderedResponse { Status = "error", Answer = "Mô hình AI chưa phản hồi hoặc quá thời gian chờ. Vui lòng thử lại.", BypassedLlm = true, HttpStatus = 503 };
                     }
-                    else rendered = new RenderedResponse { Status = "answered", Answer = generalAnswer, BypassedLlm = bypassed, HttpStatus = 200, AsOf = _clock.UtcNow };
+                    else rendered = new RenderedResponse { Status = "answered", Answer = generalAnswer, SourceProvenance = "Ollama (hội thoại chung, không tra cứu dữ liệu)", BypassedLlm = bypassed, HttpStatus = 200, AsOf = _clock.UtcNow };
                 }
                 else if (plan.Strategy == ExecutionStrategy.DeterministicDirect)
                 {
@@ -369,7 +381,7 @@ namespace Bu.Services.AI_Services.Core
                     {
                         var bizFilter = new Bu.Services.AI_Services.Vector.VectorBusinessFilter { Tag = plan.Domain == "POLICY" ? "REGULATION" : plan.Domain, Domain = plan.Domain };
                         var secFilter = BuildVectorSecurityFilter(ctx, plan.VectorCapability ?? "POLICY_LOOKUP");
-                        var vResult = await _vectorService.SearchScopedAsync(question, bizFilter, secFilter, null, cancellationToken);
+                        var vResult = await _vectorService.SearchScopedAsync(plan.VectorQuery ?? question, bizFilter, secFilter, null, cancellationToken);
                         LogVectorResult(vResult);
                         if (vResult != null && vResult.Status == Bu.Services.AI_Services.Vector.VectorSearchStatus.Unavailable)
                         {
@@ -428,7 +440,7 @@ namespace Bu.Services.AI_Services.Core
                                         using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(AiConfigurationSnapshot.NormalizeRequestTimeout(_requestTimeoutReader()))))
                                         using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, cts.Token))
                                         {
-                                            string grounded = await _llmService.GenerateGroundedAnswerAsync(question, combinedText, businessHistory, linked.Token);
+                                            string grounded = await _llmService.GenerateGroundedAnswerAsync(string.IsNullOrWhiteSpace(question) ? plan.VectorQuery : question, combinedText, businessHistory, linked.Token);
                                             if (!string.IsNullOrWhiteSpace(grounded) && !grounded.StartsWith("Lỗi", StringComparison.OrdinalIgnoreCase) && grounded.Length > 10 && HasOnlyKnownEvidenceCitations(grounded, topHits.Count))
                                             {
                                                 ans = grounded.Trim();
@@ -520,7 +532,7 @@ namespace Bu.Services.AI_Services.Core
                     {
                         var bizFilter = new Bu.Services.AI_Services.Vector.VectorBusinessFilter { Tag = "REGULATION", Domain = "POLICY" };
                         var secFilter = BuildVectorSecurityFilter(ctx, vectorCap);
-                        vResult = await _vectorService.SearchScopedAsync(question, bizFilter, secFilter, null, cancellationToken);
+                        vResult = await _vectorService.SearchScopedAsync(plan.VectorQuery ?? question, bizFilter, secFilter, null, cancellationToken);
                         LogVectorResult(vResult);
                     }
 

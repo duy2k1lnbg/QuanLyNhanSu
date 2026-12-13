@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net.Http;
@@ -16,8 +16,33 @@ namespace Bu.Services.AI_Services.Vector
         private readonly ILlmService _llm;
         private static readonly HttpClient SharedClient = new HttpClient { Timeout = TimeSpan.FromSeconds(5) }; // Fail fast (5s) to allow IPv6/IPv4 fallback
         private readonly HttpClient _client;
-        private readonly string _qdrantUrl;
-        public string QdrantUrl => _qdrantUrl;
+        private readonly Func<AiConfigurationSnapshot> _snapshotReader;
+        private readonly object _endpointLock = new object();
+        private EndpointState _endpoint;
+        public string QdrantUrl => GetEndpoint().Url;
+
+        // Health belongs to an endpoint; an old request cannot mark a new server offline.
+        private sealed class EndpointState
+        {
+            public EndpointState(string url) { Url = url; }
+            public string Url { get; }
+            public volatile bool IsInitialized;
+            public volatile bool IsOffline;
+        }
+
+        private EndpointState GetEndpoint()
+        {
+            var snapshot = _snapshotReader();
+            if (string.IsNullOrWhiteSpace(snapshot?.QdrantUrl))
+                throw new InvalidOperationException("Qdrant configuration is not available.");
+            string url = AiConfigurationCoordinator.NormalizeBaseUrl(snapshot.QdrantUrl, "http", 6333);
+            lock (_endpointLock)
+            {
+                if (_endpoint == null || !string.Equals(_endpoint.Url, url, StringComparison.Ordinal))
+                    _endpoint = new EndpointState(url);
+                return _endpoint;
+            }
+        }
         public const string DEFAULT_COLLECTION_NAME = "hrms_vectors_v2";
         public const string DEFAULT_KNOWLEDGE_COLLECTION_NAME = "hrms_knowledge_active";
         public const string DEFAULT_EMPLOYEE_COLLECTION_NAME = "hrms_vectors_v2";
@@ -54,9 +79,6 @@ namespace Bu.Services.AI_Services.Vector
         private string COLLECTION_NAME => CollectionName;
         private const float THRESHOLD = 0.6f; // Giảm threshold để dễ match hơn
         private const int TOPK = 10;
-
-        private bool _isInitialized = false;
-        private bool _isOffline = false;
 
         public static string GeneratePointIdFromLogicalIdentity(string logicalIdentity)
         {
@@ -96,30 +118,29 @@ namespace Bu.Services.AI_Services.Vector
         }
 
         public QdrantService(ILlmService llm = null, HttpClient httpClient = null)
+            : this(llm, httpClient, null)
+        {
+        }
+
+        public QdrantService(ILlmService llm, HttpClient httpClient, Func<AiConfigurationSnapshot> snapshotReader)
         {
             _llm = llm;
             _client = httpClient ?? SharedClient;
-            // Configuration from AppSettings (Zero-Trust, does not touch Oracle HR directly)
-            string configUrl = null;
-            try
-            {
-                configUrl = System.Configuration.ConfigurationManager.AppSettings["QdrantUrl"];
-            }
-            catch { }
-
-            _qdrantUrl = !string.IsNullOrWhiteSpace(configUrl) ? configUrl.TrimEnd('/') : "http://127.0.0.1:6333";
+            // Share /api/ai/config's database-backed snapshot, fallback and version refresh.
+            // The coordinator owns Oracle access; this service only consumes its snapshot.
+            _snapshotReader = snapshotReader ?? (() => AiConfigurationCoordinator.Instance.CurrentSnapshot);
         }
 
-        private async Task EnsureCollectionExistsAsync()
+        private async Task EnsureCollectionExistsAsync(EndpointState endpoint)
         {
             try
             {
-                var res = await _client.GetAsync($"{QdrantUrl}/collections/{COLLECTION_NAME}");
+                var res = await _client.GetAsync($"{endpoint.Url}/collections/{COLLECTION_NAME}");
                 if (res.IsSuccessStatusCode)
                 {
-                    _isInitialized = true;
-                    _isOffline = false;
-                    System.Diagnostics.Debug.WriteLine($"[QDRANT] Connected to {QdrantUrl}/collections/{COLLECTION_NAME} successfully.");
+                    endpoint.IsInitialized = true;
+                    endpoint.IsOffline = false;
+                    System.Diagnostics.Debug.WriteLine($"[QDRANT] Connected to {endpoint.Url}/collections/{COLLECTION_NAME} successfully.");
                     return;
                 }
 
@@ -143,26 +164,26 @@ namespace Bu.Services.AI_Services.Vector
                 };
 
                 var content = new StringContent(JsonConvert.SerializeObject(body), Encoding.UTF8, "application/json");
-                var createRes = await _client.PutAsync($"{QdrantUrl}/collections/{COLLECTION_NAME}", content);
+                var createRes = await _client.PutAsync($"{endpoint.Url}/collections/{COLLECTION_NAME}", content);
 
                 if (createRes.IsSuccessStatusCode)
                 {
                     Console.WriteLine($"[QDRANT] Tạo thành công Collection {COLLECTION_NAME} (Size: {vectorSize}).");
-                    _isInitialized = true;
+                    endpoint.IsInitialized = true;
                 }
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"[QDRANT INIT ERROR]: {ex.Message}");
-                _isOffline = true; // Mark as offline so we don't block subsequent requests for 2 seconds every time
+                endpoint.IsOffline = true; // Mark as offline so we don't block subsequent requests for 2 seconds every time
             }
         }
 
-        private async Task CheckInitAsync()
+        private async Task CheckInitAsync(EndpointState endpoint)
         {
-            if (!_isInitialized)
+            if (!endpoint.IsInitialized)
             {
-                await EnsureCollectionExistsAsync();
+                await EnsureCollectionExistsAsync(endpoint);
             }
         }
 
@@ -170,10 +191,12 @@ namespace Bu.Services.AI_Services.Vector
         {
             if (string.Equals(domain, "POLICY", StringComparison.OrdinalIgnoreCase) || string.Equals(tag, "REGULATION", StringComparison.OrdinalIgnoreCase) || string.Equals(tag, "POLICY", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Policy documents require the validated DataDoc ingestion pipeline.");
-            if (_isOffline || string.IsNullOrWhiteSpace(text)) return;
-            await CheckInitAsync();
+            if (string.IsNullOrWhiteSpace(text)) return;
+            var endpoint = GetEndpoint();
+            if (endpoint.IsOffline) return;
+            await CheckInitAsync(endpoint);
 
-            if (_isOffline) return; // double check after init
+            if (endpoint.IsOffline) return; // double check after init
 
             var vec = await Bu.Services.AI_Services.Memory.AiCacheCoordinator.Instance.GetOrComputeEmbeddingAsync(
                 text,
@@ -214,7 +237,7 @@ namespace Bu.Services.AI_Services.Vector
                 };
 
                 var content = new StringContent(JsonConvert.SerializeObject(body), Encoding.UTF8, "application/json");
-                var putRes = await _client.PutAsync($"{QdrantUrl}/collections/{COLLECTION_NAME}/points?wait=true", content);
+                var putRes = await _client.PutAsync($"{endpoint.Url}/collections/{COLLECTION_NAME}/points?wait=true", content);
                 if (!putRes.IsSuccessStatusCode)
                 {
                     string err = await putRes.Content.ReadAsStringAsync();
@@ -230,10 +253,12 @@ namespace Bu.Services.AI_Services.Vector
 
         public async Task<List<string>> SearchAsync(string query, string tag = null)
         {
-            if (_isOffline || string.IsNullOrWhiteSpace(query)) return new List<string>();
-            await CheckInitAsync();
+            if (string.IsNullOrWhiteSpace(query)) return new List<string>();
+            var endpoint = GetEndpoint();
+            if (endpoint.IsOffline) return new List<string>();
+            await CheckInitAsync(endpoint);
 
-            if (_isOffline) return new List<string>(); // double check after init
+            if (endpoint.IsOffline) return new List<string>(); // double check after init
 
             var qVec = await _llm.GetEmbedding(query);
             if (qVec == null) return new List<string>();
@@ -262,7 +287,7 @@ namespace Bu.Services.AI_Services.Vector
                 };
 
                 var content = new StringContent(JsonConvert.SerializeObject(body, new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore }), Encoding.UTF8, "application/json");
-                var res = await _client.PostAsync($"{QdrantUrl}/collections/{COLLECTION_NAME}/points/search", content);
+                var res = await _client.PostAsync($"{endpoint.Url}/collections/{COLLECTION_NAME}/points/search", content);
 
                 if (res.IsSuccessStatusCode)
                 {
@@ -352,7 +377,7 @@ namespace Bu.Services.AI_Services.Vector
             return mode == "ALL" || (mode == "RESTRICTED" && aclMatches);
         }
 
-        private async Task ExpandPolicyEvidenceAsync(VectorSearchResult result, VectorSecurityFilter security, string digest, System.Threading.CancellationToken token)
+        private async Task ExpandPolicyEvidenceAsync(EndpointState endpoint, VectorSearchResult result, VectorSecurityFilter security, string digest, System.Threading.CancellationToken token)
         {
             var selected = result.Hits.Where(h => h.IsAuthorized).ToList();
             var requests = new Dictionary<string, VectorHit>(StringComparer.Ordinal);
@@ -375,7 +400,7 @@ namespace Bu.Services.AI_Services.Vector
                 do
                 {
                     using (var content = new StringContent(body.ToString(), Encoding.UTF8, "application/json"))
-                    using (var response = await _client.PostAsync($"{QdrantUrl}/collections/{KnowledgeCollection}/points/scroll", content, token))
+                    using (var response = await _client.PostAsync($"{endpoint.Url}/collections/{KnowledgeCollection}/points/scroll", content, token))
                     {
                         response.EnsureSuccessStatusCode();
                         var page = JObject.Parse(await response.Content.ReadAsStringAsync())["result"];
@@ -482,15 +507,6 @@ namespace Bu.Services.AI_Services.Vector
                 };
             }
 
-            if (_isOffline && !isPolicySearch)
-            {
-                return new VectorSearchResult
-                {
-                    Status = VectorSearchStatus.Unavailable,
-                    ErrorMessage = "Qdrant vector engine is currently offline"
-                };
-            }
-
             if (string.IsNullOrWhiteSpace(query))
             {
                 return new VectorSearchResult
@@ -500,10 +516,20 @@ namespace Bu.Services.AI_Services.Vector
                 };
             }
 
+            var endpoint = GetEndpoint();
+            if (endpoint.IsOffline && !isPolicySearch)
+            {
+                return new VectorSearchResult
+                {
+                    Status = VectorSearchStatus.Unavailable,
+                    ErrorMessage = "Qdrant vector engine is currently offline"
+                };
+            }
+
             // Reader path: verify collection exists with GET, never call PUT to create collection!
             try
             {
-                var checkRes = await _client.GetAsync($"{QdrantUrl}/collections/{targetCollection}", cancellationToken);
+                var checkRes = await _client.GetAsync($"{endpoint.Url}/collections/{targetCollection}", cancellationToken);
                 if (!checkRes.IsSuccessStatusCode)
                 {
                     return new VectorSearchResult
@@ -534,7 +560,7 @@ namespace Bu.Services.AI_Services.Vector
                 }
             }
             var qVec = precomputedEmbedding ?? await Bu.Services.AI_Services.Memory.AiCacheCoordinator.Instance.GetOrComputeEmbeddingAsync(
-                query, EmbeddingModelName + "|" + (modelDigest ?? QdrantUrl),
+                query, EmbeddingModelName + "|" + (modelDigest ?? endpoint.Url),
                 async () => await _llm.GetEmbedding(query, cancellationToken), "query");
             if (isPolicySearch && qVec != null && (qVec.Length != 1024 || qVec.Any(v => float.IsNaN(v) || float.IsInfinity(v))))
                 return new VectorSearchResult { Status = VectorSearchStatus.InvalidIndex, ErrorMessage = "Knowledge index requires finite 1024-dimensional vectors" };
@@ -672,7 +698,7 @@ namespace Bu.Services.AI_Services.Vector
 
                 var content = new StringContent(JsonConvert.SerializeObject(body, new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore }), Encoding.UTF8, "application/json");
                 AiRequestTrace.Record("QDRANT_REQUEST", "Gửi vector search với filter quyền", new { topK = TOPK, scoreThreshold = THRESHOLD, effectiveScope = securityFilter.EffectiveScope, collection = targetCollection }, new { collection = targetCollection, filter = body.filter });
-                var res = await _client.PostAsync($"{QdrantUrl}/collections/{targetCollection}/points/search", content, cancellationToken);
+                var res = await _client.PostAsync($"{endpoint.Url}/collections/{targetCollection}/points/search", content, cancellationToken);
                 AiRequestTrace.Record("QDRANT_HTTP", "Nhận HTTP từ Qdrant", new { httpStatus = (int)res.StatusCode });
 
                 if (res.StatusCode == System.Net.HttpStatusCode.Unauthorized || res.StatusCode == System.Net.HttpStatusCode.Forbidden)
@@ -790,7 +816,7 @@ namespace Bu.Services.AI_Services.Vector
                             });
                         }
                     }
-                    if (isPolicySearch) await ExpandPolicyEvidenceAsync(result, securityFilter, modelDigest, cancellationToken);
+                    if (isPolicySearch) await ExpandPolicyEvidenceAsync(endpoint, result, securityFilter, modelDigest, cancellationToken);
                     var authorizedCount = result.Hits.Count(h => h.IsAuthorized);
                     result.TotalFound = authorizedCount;
                     result.Status = authorizedCount > 0 ? VectorSearchStatus.Success : VectorSearchStatus.NoMatch;
@@ -820,7 +846,8 @@ namespace Bu.Services.AI_Services.Vector
 
         public async Task RemoveByEmployeeIdAsync(int manv)
         {
-            await CheckInitAsync();
+            var endpoint = GetEndpoint();
+            await CheckInitAsync(endpoint);
             try
             {
                 var body = new
@@ -835,7 +862,7 @@ namespace Bu.Services.AI_Services.Vector
                 };
 
                 var content = new StringContent(JsonConvert.SerializeObject(body), Encoding.UTF8, "application/json");
-                var delRes = await _client.PostAsync($"{QdrantUrl}/collections/{COLLECTION_NAME}/points/delete", content);
+                var delRes = await _client.PostAsync($"{endpoint.Url}/collections/{COLLECTION_NAME}/points/delete", content);
                 if (!delRes.IsSuccessStatusCode)
                 {
                     string err = await delRes.Content.ReadAsStringAsync();
@@ -892,6 +919,7 @@ namespace Bu.Services.AI_Services.Vector
 
         public async Task EnsurePayloadIndexesAsync(System.Threading.CancellationToken cancellationToken = default)
         {
+            var endpoint = GetEndpoint();
             var fields = new[]
             {
                 new { name = "tag", schema = "keyword" },
@@ -907,7 +935,7 @@ namespace Bu.Services.AI_Services.Vector
             {
                 var body = new { field_name = f.name, field_schema = f.schema };
                 var content = new StringContent(JsonConvert.SerializeObject(body), Encoding.UTF8, "application/json");
-                await _client.PutAsync($"{QdrantUrl}/collections/{COLLECTION_NAME}/index", content, cancellationToken);
+                await _client.PutAsync($"{endpoint.Url}/collections/{COLLECTION_NAME}/index", content, cancellationToken);
             }
         }
 

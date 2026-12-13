@@ -46,6 +46,10 @@ namespace Bu.Services.AI_Services.Core
                 p.Strategy = ExecutionStrategy.ChatSocial;
                 return p;
             }
+            if (u.Domain == "GENERAL" && u.SupportStatus == QuerySupportStatus.NeedsClarification)
+            {
+                p.Strategy = ExecutionStrategy.NeedsClarification; p.Clarification = u.Clarification; return p;
+            }
             if (u.Domain == "CHAT_GENERAL")
             {
                 p.Strategy = ExecutionStrategy.ChatGeneral;
@@ -68,11 +72,15 @@ namespace Bu.Services.AI_Services.Core
             {
                 return Stop(p, ExecutionStrategy.Unsupported, "Tài khoản đăng nhập hiện chưa được liên kết với mã nhân viên (MANV không tồn tại). Vui lòng liên kết tài khoản với hồ sơ nhân sự để tra cứu thông tin cá nhân.");
             }
+            if (u.Domain == "POLICY" && u.SupportStatus == QuerySupportStatus.NeedsClarification)
+            {
+                p.Strategy = ExecutionStrategy.NeedsClarification; p.Clarification = u.Clarification; return p;
+            }
             if (u.Domain == "POLICY" || u.IsPolicyPure)
             {
                 p.Strategy = ExecutionStrategy.VectorSearch;
                 p.VectorCapability = "POLICY_LOOKUP";
-                p.VectorQuery = u.OriginalQuestion ?? u.NormalizedQuestion;
+                p.VectorQuery = u.PolicyQuery ?? u.OriginalQuestion ?? u.NormalizedQuestion;
                 p.EffectiveScopeDisplay = "Quy chế & văn bản chính sách";
                 p.AuthorizationFingerprint = ctx.Fingerprint();
                 return p;

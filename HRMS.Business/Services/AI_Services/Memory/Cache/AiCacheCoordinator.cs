@@ -169,15 +169,22 @@ namespace Bu.Services.AI_Services.Memory
     /// </summary>
     public class AiCacheCoordinator
     {
+        public const int EmbeddingTtlSeconds = 86400;
+        public const int ResultTtlSeconds = 60;
         private static readonly Lazy<AiCacheCoordinator> _lazy = new Lazy<AiCacheCoordinator>(() => new AiCacheCoordinator());
         public static AiCacheCoordinator Instance => _lazy.Value;
 
         private readonly IClockProvider _clock;
         private readonly SingleFlightCoordinator _singleFlight = new SingleFlightCoordinator();
-        private long _resultHits, _resultMisses, _resultBypasses, _resultLoads, _resultPublished;
+        private long _resultHits, _resultMisses, _resultBypasses, _resultLoads, _resultPublished, _resultCoalesced;
+        private long _embeddingHits, _embeddingMisses, _embeddingLoads, _embeddingPublished, _embeddingCoalesced, _embeddingRejected;
+        public Dictionary<string,long> GetEmbeddingMetrics() => new Dictionary<string,long> {
+            {"entries",EmbeddingCache.Count},{"hits",Interlocked.Read(ref _embeddingHits)},{"misses",Interlocked.Read(ref _embeddingMisses)},
+            {"loads",Interlocked.Read(ref _embeddingLoads)},{"published",Interlocked.Read(ref _embeddingPublished)},
+            {"coalesced",Interlocked.Read(ref _embeddingCoalesced)},{"rejected",Interlocked.Read(ref _embeddingRejected)} };
         public Dictionary<string,long> GetResultMetrics() => new Dictionary<string,long> {
             {"entries",ResultCache.Count},{"hits",Interlocked.Read(ref _resultHits)},{"misses",Interlocked.Read(ref _resultMisses)},
-            {"bypasses",Interlocked.Read(ref _resultBypasses)},{"loads",Interlocked.Read(ref _resultLoads)},{"published",Interlocked.Read(ref _resultPublished)} };
+            {"bypasses",Interlocked.Read(ref _resultBypasses)},{"loads",Interlocked.Read(ref _resultLoads)},{"published",Interlocked.Read(ref _resultPublished)},{"coalesced",Interlocked.Read(ref _resultCoalesced)} };
 
         // 1. Plan/Template Cache: TTL 1h, Bounded 1,000 items
         public BoundedCacheStore<QueryExecutionPlan> PlanCache { get; }
@@ -196,9 +203,9 @@ namespace Bu.Services.AI_Services.Memory
             _clock = clock ?? new SystemClockProvider();
 
             PlanCache = new BoundedCacheStore<QueryExecutionPlan>(1000, TimeSpan.FromHours(1), _clock);
-            EmbeddingCache = new BoundedCacheStore<float[]>(5000, TimeSpan.FromHours(24), _clock);
+            EmbeddingCache = new BoundedCacheStore<float[]>(5000, TimeSpan.FromSeconds(EmbeddingTtlSeconds), _clock);
             EntityCache = new BoundedCacheStore<List<EntityCandidate>>(2000, TimeSpan.FromMinutes(5), _clock);
-            ResultCache = new BoundedCacheStore<RenderedResponse>(1000, TimeSpan.FromSeconds(60), _clock);
+            ResultCache = new BoundedCacheStore<RenderedResponse>(1000, TimeSpan.FromSeconds(ResultTtlSeconds), _clock);
         }
 
         #region Key Generation (Hashed & Sanitized)
@@ -275,23 +282,33 @@ namespace Bu.Services.AI_Services.Memory
             string key = BuildEmbeddingKey(text, modelVersion, ns);
             if (EmbeddingCache.TryGet(key, out var cached))
             {
-                return cached;
+                Interlocked.Increment(ref _embeddingHits);
+                AiRequestTrace.Record("CACHE_EMBEDDING", "Dùng vector đã lưu", new { status = "hit" });
+                return (float[])cached.Clone();
             }
-
-            return await _singleFlight.ExecuteAsync(key, async () =>
+            Interlocked.Increment(ref _embeddingMisses);
+            bool ownsFlight = false;
+            var result = await _singleFlight.ExecuteAsync(key, async () =>
             {
+                ownsFlight = true;
                 if (EmbeddingCache.TryGet(key, out var existing))
                 {
+                    Interlocked.Increment(ref _embeddingHits);
                     return existing;
                 }
-
+                Interlocked.Increment(ref _embeddingLoads);
                 var vec = await computeFunc();
-                if (vec != null && vec.Length > 0)
+                if (vec != null && vec.Length > 0 && vec.All(v => !float.IsNaN(v) && !float.IsInfinity(v)))
                 {
-                    EmbeddingCache.Set(key, vec);
+                    EmbeddingCache.Set(key, (float[])vec.Clone());
+                    Interlocked.Increment(ref _embeddingPublished);
                 }
+                else Interlocked.Increment(ref _embeddingRejected);
                 return vec;
             });
+            if (!ownsFlight) Interlocked.Increment(ref _embeddingCoalesced);
+            AiRequestTrace.Record("CACHE_EMBEDDING", "Nguồn vector câu hỏi", new { status = ownsFlight ? "load" : "coalesced" });
+            return result == null ? null : (float[])result.Clone();
         }
 
         public async Task<RenderedResponse> GetOrExecuteResultAsync(
@@ -314,8 +331,10 @@ namespace Bu.Services.AI_Services.Memory
             }
 
             Interlocked.Increment(ref _resultMisses);
-            return await _singleFlight.ExecuteAsync(resultKey, async () =>
+            bool ownsFlight = false;
+            var result = await _singleFlight.ExecuteAsync(resultKey, async () =>
             {
+                ownsFlight = true;
                 if (ResultCache.TryGet(resultKey, out var existing))
                 {
                     return existing;
@@ -331,6 +350,8 @@ namespace Bu.Services.AI_Services.Memory
                 }
                 return res;
             });
+            if (!ownsFlight) Interlocked.Increment(ref _resultCoalesced);
+            return result;
         }
 
         #endregion

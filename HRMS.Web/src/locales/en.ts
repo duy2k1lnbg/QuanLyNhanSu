@@ -1466,7 +1466,14 @@ export const en: LocaleType = {
     "ruleCALCULATION_REQUIRED": "Recalculate payroll to capture a valid attendance revision: PC > Attendance > Payroll > Calculate payroll.",
     "ruleINPUT_CHANGED": "Attendance or profile inputs changed. Republish attendance and recalculate payroll.",
     "ruleINVALID_TOTALS": "Amounts are missing or gross minus deductions does not match net pay. Review payroll details and recalculate.",
-    "ruleUNSUPPORTED_STATE": "This payslip state cannot be published. Review it in Payroll."
+    "ruleUNSUPPORTED_STATE": "This payslip state cannot be published. Review it in Payroll.",
+    "ruleSKIPPED_EMPLOYEES": "Some contracted employees in this period have no payslip yet and are not excluded. Handle on Desktop: run Supplementary Calculation or mark as Do not pay this period.",
+    "skippedDesktopHint": "Handle on Desktop: run Supplementary Calculation or mark as Do not pay this period.",
+    "skippedCount": "{count} employees without a payslip (showing up to 20):",
+    "blockerDetailTitle": "Affected employees ({count}, showing up to 20):",
+    "colEmployeeId": "Emp ID",
+    "colEmployeeName": "Full name",
+    "colReason": "Reason"
 },
 
 };

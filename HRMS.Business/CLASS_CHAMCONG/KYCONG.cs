@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Data.Entity;
 using System.Linq;
+using Bu.CLASS_PAYROLL;
 using Bu.CLASS_SYSTEM;
 using DA;
 
@@ -238,8 +239,19 @@ namespace Bu.CLASS_CHAMCONG
         }
         public static PeriodLockResult AssessLockAttendance(int period, decimal total, decimal blocked)
         {
-            if (total <= 0) return PeriodLockResult.Failure(period, "LOCK_NOT_READY", $"Kỳ {period}: chưa có bảng công chi tiết được công bố.");
-            if (blocked > 0) return PeriodLockResult.Failure(period, "LOCK_NOT_READY", $"Kỳ {period}: còn {blocked:N0} ngày công chưa đủ điều kiện khóa hoặc đã thay đổi đầu vào. Cần xử lý và công bố lại công.", blocked);
+            if (total <= 0) return PeriodLockResult.Failure(period, "LOCK_NOT_READY", $"Kỳ {period % 100:00}/{period / 100} chưa khóa được: chưa có dữ liệu bảng công chi tiết được phát sinh. Mở Bảng công chi tiết để phát sinh, công bố công rồi khóa lại.");
+            if (blocked > 0) return PeriodLockResult.Failure(period, "LOCK_NOT_READY", $"Kỳ {period % 100:00}/{period / 100} chưa khóa được: còn {blocked:N0} ngày công chưa đủ điều kiện khóa hoặc đã thay đổi đầu vào. Công bố lại công và xử lý bất thường rồi khóa lại.", blocked);
+            return PeriodLockResult.Completed(period);
+        }
+
+        public static PeriodLockResult AssessLockAttendance(int period, IEnumerable<PeriodLockDayRow> rows)
+        {
+            var assessment = PayrollValidationIssues.AssessPeriodLockDays(period, rows);
+            if (!assessment.IsReady)
+            {
+                string message = PayrollValidationIssues.BuildPeriodLockNotReadyMessage(period, assessment);
+                return PeriodLockResult.Failure(period, PayrollValidationIssues.LOCK_NOT_READY, message, assessment.BlockedDays, assessment);
+            }
             return PeriodLockResult.Completed(period);
         }
 
@@ -276,34 +288,80 @@ namespace Bu.CLASS_CHAMCONG
                         if ((current.KHOA ?? 0) == 1)
                             return PeriodLockResult.Failure(makycong, "PERIOD_LOCKED", $"Kỳ công {makycong} hiện đã ở trạng thái khóa.");
 
-                        // Check readiness
-                        var counts = db.Database.SqlQuery<LockReadiness>(@"
-                            SELECT COUNT(*) TOTAL,
-                              NVL(SUM(CASE WHEN b.LANTINH_ID_HIENHANH IS NULL THEN 1 ELSE 0 END),0) BLOCKED
+                        // Check readiness: chưa công bố, bất thường (DU_DIEUKIEN_CHOT=0), lệch phiên bản (INPUT_REV)
+                        var dayRows = db.Database.SqlQuery<PeriodLockDayRow>(@"
+                            SELECT b.MANV,
+                                   NVL(n.HOTEN, b.HOTEN) HOTEN,
+                                   b.NGAY,
+                                   CASE WHEN b.LANTINH_ID_HIENHANH IS NULL THEN 1 ELSE 0 END UNPUBLISHED,
+                                   CASE WHEN b.LANTINH_ID_HIENHANH IS NOT NULL AND NVL(b.DU_DIEUKIEN_CHOT, 0) = 0 THEN 1 ELSE 0 END ANOMALY,
+                                   CASE WHEN b.LANTINH_ID_HIENHANH IS NOT NULL AND (r.IDLANTINH IS NULL OR NVL(r.INPUT_REV, -1) <> NVL(k.CONG_INPUT_REV, 0)) THEN 1 ELSE 0 END STALE,
+                                   CAST(NULL AS NVARCHAR2(500)) ANOMALY_DETAIL
                             FROM TB_BANGCONG_CHITIET b
-                            WHERE b.MAKYCONG=:p0",
-                            new Oracle.ManagedDataAccess.Client.OracleParameter("p0", makycong)).SingleOrDefault() ?? new LockReadiness();
-
-                        var readiness = AssessLockAttendance(makycong, counts.TOTAL, counts.BLOCKED);
-                        if (!readiness.Success) return readiness;
+                            JOIN TB_KYCONG k ON k.MAKYCONG = b.MAKYCONG
+                            LEFT JOIN TB_CHAMCONG_LANTINH r ON r.IDLANTINH = b.LANTINH_ID_HIENHANH
+                            LEFT JOIN TB_NHANVIEN n ON n.MANV = b.MANV
+                            WHERE b.MAKYCONG = :p0
+                            ORDER BY b.NGAY, b.MANV",
+                            new Oracle.ManagedDataAccess.Client.OracleParameter("p0", makycong)).ToList();
 
                         int y = makycong / 100;
                         int m = makycong % 100;
                         var fromDate = new DateTime(y, m, 1);
                         var toDate = fromDate.AddMonths(1);
 
-                        var blockingAnomalies = db.Database.SqlQuery<decimal>(@"
-                            SELECT COUNT(*) FROM TB_CHAMCONG_BATTHUONG
-                            WHERE NGAY >= :p_from AND NGAY < :p_to
-                              AND CHAN_CHOT = 1 AND TRANG_THAI = 'CHO_XU_LY'",
+                        var pendingAnomalies = db.Database.SqlQuery<PendingBlockingAnomalyRow>(@"
+                            SELECT a.MANV, NVL(n.HOTEN, '') HOTEN, a.NGAY, a.MO_TA
+                            FROM TB_CHAMCONG_BATTHUONG a
+                            LEFT JOIN TB_NHANVIEN n ON n.MANV = a.MANV
+                            WHERE a.NGAY >= :p_from AND a.NGAY < :p_to
+                              AND a.CHAN_CHOT = 1 AND a.TRANG_THAI = 'CHO_XU_LY'",
                             new Oracle.ManagedDataAccess.Client.OracleParameter("p_from", fromDate),
-                            new Oracle.ManagedDataAccess.Client.OracleParameter("p_to", toDate)).SingleOrDefault();
+                            new Oracle.ManagedDataAccess.Client.OracleParameter("p_to", toDate)).ToList();
 
-                        var payrollCount = db.Database.SqlQuery<decimal>(@"SELECT COUNT(*) FROM TB_BANGLUONG WHERE MAKYCONG = :p0",
-                            new Oracle.ManagedDataAccess.Client.OracleParameter("p0", makycong)).SingleOrDefault();
+                        if (pendingAnomalies.Count > 0)
+                        {
+                            var groupedAnomalies = pendingAnomalies
+                                .GroupBy(a => new { a.MANV, Day = a.NGAY.Date })
+                                .ToDictionary(
+                                    g => g.Key,
+                                    g => string.Join("; ", g.Select(x => x.MO_TA).Where(t => !string.IsNullOrWhiteSpace(t)).Distinct()));
 
-                        if (blockingAnomalies > 0 && payrollCount == 0)
-                            return PeriodLockResult.Failure(makycong, "LOCK_NOT_READY", $"Kỳ {makycong}: còn {blockingAnomalies:N0} bất thường chấm công chặn chốt đang chờ xử lý.");
+                            var existingKeys = new HashSet<string>();
+                            foreach (var row in dayRows)
+                            {
+                                var key = new { row.MANV, Day = row.NGAY.Date };
+                                existingKeys.Add($"{row.MANV:0}|{row.NGAY:yyyyMMdd}");
+                                if (groupedAnomalies.TryGetValue(key, out string desc))
+                                {
+                                    if (row.UNPUBLISHED == 0) row.ANOMALY = 1;
+                                    row.ANOMALY_DETAIL = string.IsNullOrWhiteSpace(desc) ? "Bất thường chấm công chặn chốt đang chờ xử lý." : desc;
+                                }
+                            }
+
+                            foreach (var grp in pendingAnomalies.GroupBy(a => new { a.MANV, Day = a.NGAY.Date }))
+                            {
+                                string keyText = $"{grp.Key.MANV:0}|{grp.Key.Day:yyyyMMdd}";
+                                if (!existingKeys.Contains(keyText))
+                                {
+                                    var first = grp.First();
+                                    string desc = string.Join("; ", grp.Select(x => x.MO_TA).Where(t => !string.IsNullOrWhiteSpace(t)).Distinct());
+                                    dayRows.Add(new PeriodLockDayRow
+                                    {
+                                        MANV = first.MANV,
+                                        HOTEN = first.HOTEN,
+                                        NGAY = first.NGAY,
+                                        UNPUBLISHED = 0,
+                                        ANOMALY = 1,
+                                        STALE = 0,
+                                        ANOMALY_DETAIL = string.IsNullOrWhiteSpace(desc) ? "Bất thường chấm công chặn chốt đang chờ xử lý." : desc
+                                    });
+                                }
+                            }
+                        }
+
+                        var readiness = AssessLockAttendance(makycong, dayRows);
+                        if (!readiness.Success) return readiness;
 
                         var stalePayroll = db.Database.SqlQuery<decimal>("SELECT COUNT(*) FROM TB_BANGLUONG WHERE MAKYCONG=:period AND TRANG_THAI='CAN_TINH_LAI'",
                             new Oracle.ManagedDataAccess.Client.OracleParameter("period",makycong)).Single();
@@ -402,10 +460,12 @@ namespace Bu.CLASS_CHAMCONG
             }
         }
 
-        private class LockReadiness
+        private class PendingBlockingAnomalyRow
         {
-            public decimal TOTAL { get; set; }
-            public decimal BLOCKED { get; set; }
+            public decimal MANV { get; set; }
+            public string HOTEN { get; set; }
+            public DateTime NGAY { get; set; }
+            public string MO_TA { get; set; }
         }
 
         private static void AuditPeriodLock(MyEntities db, int period, int actor, string action, string reason)
@@ -453,9 +513,19 @@ namespace Bu.CLASS_CHAMCONG
         public string ErrorCode { get; private set; }
         public string Message { get; private set; }
         public decimal BlockedDays { get; private set; }
+        public PeriodLockAssessment Assessment { get; private set; }
+        public List<PeriodLockBlockerItem> Blockers { get; private set; } = new List<PeriodLockBlockerItem>();
         internal static PeriodLockResult Completed(int period) => new PeriodLockResult { Period = period, Success = true };
-        internal static PeriodLockResult Failure(int period, string code, string message, decimal blocked = 0) =>
-            new PeriodLockResult { Period = period, ErrorCode = code, Message = message, BlockedDays = blocked };
+        internal static PeriodLockResult Failure(int period, string code, string message, decimal blocked = 0, PeriodLockAssessment assessment = null) =>
+            new PeriodLockResult
+            {
+                Period = period,
+                ErrorCode = code,
+                Message = message,
+                BlockedDays = blocked,
+                Assessment = assessment,
+                Blockers = assessment?.Items ?? new List<PeriodLockBlockerItem>()
+            };
     }
 
 }

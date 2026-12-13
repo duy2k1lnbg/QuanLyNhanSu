@@ -188,13 +188,168 @@ namespace QLyNSu.FORM_CHAMCONG
 
         private async Task ShowLockFailure(PeriodLockResult result)
         {
-            if (result.ErrorCode == "LOCK_NOT_READY") {
-                if (XtraMessageBox.Show(this, result.Message + "\n\nMở quy trình để xử lý kỳ này?", "Kỳ công chưa đủ điều kiện khóa",
-                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+            if (result.ErrorCode == "LOCK_NOT_READY")
+            {
+                var nextAction = ShowLockNotReadyDialog(result);
+                if (nextAction == LockFailureNextAction.OpenWorkflow)
+                {
                     await ChildFormWindow.ShowAsync(this, new FrmPayrollWorkflow(result.Period));
+                    if (!IsDisposed && !Disposing) await LoadData();
+                }
+                else if (nextAction == LockFailureNextAction.OpenAttendanceDetail)
+                {
+                    var frm = new FrmBangCong_ChiTiet
+                    {
+                        _MAKYCONG = result.Period,
+                        _nam = result.Period / 100,
+                        _thang = result.Period % 100
+                    };
+                    try { await ChildFormWindow.ShowAsync(this, frm); } finally { frm.Dispose(); }
+                    if (!IsDisposed && !Disposing) await LoadData();
+                }
+                return;
             }
-            else XtraMessageBox.Show(this, Functions.TranslationManager.Translate(result.Message), "Không thể đổi trạng thái kỳ " + result.Period,
-                MessageBoxButtons.OK, result.ErrorCode == "DATABASE_ERROR" ? MessageBoxIcon.Error : MessageBoxIcon.Warning);
+
+            if (result.ErrorCode == "PAYROLL_INPUT_CHANGED")
+            {
+                if (XtraMessageBox.Show(
+                    this,
+                    TranslationManager.Translate(result.Message) + "\n\n" + TranslationManager.Translate("Mở Quy trình tính lương để đối chiếu và tính lại?"),
+                    TranslationManager.Translate("Cần tính lại bảng lương kỳ") + " " + result.Period,
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning) == DialogResult.Yes)
+                {
+                    await ChildFormWindow.ShowAsync(this, new FrmPayrollWorkflow(result.Period));
+                }
+                return;
+            }
+
+            XtraMessageBox.Show(
+                this,
+                TranslationManager.Translate(result.Message),
+                TranslationManager.Translate("Không thể đổi trạng thái kỳ") + " " + result.Period,
+                MessageBoxButtons.OK,
+                result.ErrorCode == "DATABASE_ERROR" ? MessageBoxIcon.Error : MessageBoxIcon.Warning);
+        }
+
+        private enum LockFailureNextAction { None, OpenAttendanceDetail, OpenWorkflow }
+
+        private LockFailureNextAction ShowLockNotReadyDialog(PeriodLockResult result)
+        {
+            var nextAction = LockFailureNextAction.None;
+            var blockers = result.Blockers ?? new System.Collections.Generic.List<Bu.CLASS_PAYROLL.PeriodLockBlockerItem>();
+
+            using (var dlg = new XtraForm())
+            {
+                string periodText = $"{result.Period % 100:00}/{result.Period / 100}";
+                dlg.Text = TranslationManager.Translate("Chưa khóa được kỳ công") + " " + periodText;
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.FormBorderStyle = FormBorderStyle.Sizable;
+                dlg.MinimizeBox = false;
+                dlg.Padding = new Padding(16);
+                dlg.Size = new Size(760, 260);
+                dlg.MinimumSize = new Size(680, 240);
+
+                var lblMessage = new LabelControl
+                {
+                    Dock = DockStyle.Top,
+                    AutoSizeMode = LabelAutoSizeMode.Vertical,
+                    Padding = new Padding(4, 4, 4, 12),
+                    Text = TranslationManager.Translate(result.Message)
+                };
+                lblMessage.Appearance.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
+                lblMessage.Appearance.Options.UseFont = true;
+                lblMessage.Appearance.TextOptions.WordWrap = DevExpress.Utils.WordWrap.Wrap;
+
+                var grid = new DevExpress.XtraGrid.GridControl
+                {
+                    Dock = DockStyle.Fill,
+                    Visible = false
+                };
+                var view = new GridView(grid);
+                grid.MainView = view;
+                view.OptionsBehavior.Editable = false;
+                view.OptionsView.ShowGroupPanel = false;
+                view.OptionsView.ShowAutoFilterRow = true;
+                view.OptionsView.RowAutoHeight = true;
+                view.OptionsView.ColumnAutoWidth = true;
+
+                var memo = new DevExpress.XtraEditors.Repository.RepositoryItemMemoEdit();
+                grid.RepositoryItems.Add(memo);
+
+                var rows = blockers.Select(b => new
+                {
+                    MaNV = b.Manv.ToString("0"),
+                    HoTen = b.HoTen ?? "",
+                    Ngay = b.Ngay,
+                    LyDo = TranslationManager.Translate(b.ReasonText)
+                }).ToList();
+                grid.DataSource = rows;
+                view.PopulateColumns();
+
+                if (view.Columns["MaNV"] != null) { view.Columns["MaNV"].Caption = TranslationManager.Translate("Mã NV"); view.Columns["MaNV"].Width = 80; }
+                if (view.Columns["HoTen"] != null) { view.Columns["HoTen"].Caption = TranslationManager.Translate("Họ tên"); view.Columns["HoTen"].Width = 180; }
+                if (view.Columns["Ngay"] != null)
+                {
+                    view.Columns["Ngay"].Caption = TranslationManager.Translate("Ngày");
+                    view.Columns["Ngay"].Width = 100;
+                    view.Columns["Ngay"].DisplayFormat.FormatType = DevExpress.Utils.FormatType.DateTime;
+                    view.Columns["Ngay"].DisplayFormat.FormatString = "dd/MM/yyyy";
+                }
+                if (view.Columns["LyDo"] != null)
+                {
+                    view.Columns["LyDo"].Caption = TranslationManager.Translate("Lý do");
+                    view.Columns["LyDo"].Width = 380;
+                    view.Columns["LyDo"].ColumnEdit = memo;
+                }
+                DesktopTypography.Grid(view);
+
+                var footer = new FlowLayoutPanel
+                {
+                    Dock = DockStyle.Bottom,
+                    Height = 48,
+                    FlowDirection = FlowDirection.RightToLeft,
+                    WrapContents = false,
+                    Padding = new Padding(0, 8, 0, 0)
+                };
+
+                var btnClose = new SimpleButton { Text = TranslationManager.Translate("Đóng"), Width = 96, Height = 34 };
+                btnClose.Click += (s, e) => dlg.Close();
+
+                var btnWorkflow = new SimpleButton { Text = TranslationManager.Translate("Mở Quy trình tính lương"), Width = 190, Height = 34 };
+                btnWorkflow.Click += (s, e) => { nextAction = LockFailureNextAction.OpenWorkflow; dlg.Close(); };
+
+                var btnDetail = new SimpleButton { Text = TranslationManager.Translate("Mở Bảng công chi tiết"), Width = 185, Height = 34 };
+                btnDetail.Click += (s, e) => { nextAction = LockFailureNextAction.OpenAttendanceDetail; dlg.Close(); };
+
+                var btnViewList = new SimpleButton
+                {
+                    Text = TranslationManager.Translate("Xem danh sách") + (blockers.Count > 0 ? $" ({blockers.Count:N0})" : ""),
+                    Width = 170,
+                    Height = 34,
+                    Enabled = blockers.Count > 0
+                };
+                btnViewList.Click += (s, e) =>
+                {
+                    grid.Visible = !grid.Visible;
+                    btnViewList.Text = TranslationManager.Translate(grid.Visible ? "Ẩn danh sách" : "Xem danh sách") + $" ({blockers.Count:N0})";
+                    dlg.Height = grid.Visible ? Math.Max(dlg.Height, 560) : 260;
+                    if (grid.Visible) dlg.Width = Math.Max(dlg.Width, 920);
+                };
+
+                footer.Controls.Add(btnClose);
+                footer.Controls.Add(btnWorkflow);
+                footer.Controls.Add(btnDetail);
+                footer.Controls.Add(btnViewList);
+
+                dlg.Controls.Add(grid);
+                dlg.Controls.Add(lblMessage);
+                dlg.Controls.Add(footer);
+                DesktopTypography.Apply(dlg);
+                dlg.ShowDialog(this);
+            }
+
+            return nextAction;
         }
 
         private async Task ThaoTacMoKhoaKyCong(int makycong)

@@ -75,6 +75,7 @@ namespace HRMS.Tests {
    Assert.AreEqual(194, res.SoNhanVien);
   }
   [Test] public void CalculatePayroll_202601_VerifiesSuccess() {
+   TestTargetGuard.EnsureSafeToMutate("Tính lương ghi TB_BANGLUONG (có thể xóa phiếu của NV bị bỏ qua)");
    var blBus = new BANGLUONG();
    var run = blBus.TinhLuongKyCong(202601, 1);
    Assert.IsNotNull(run);

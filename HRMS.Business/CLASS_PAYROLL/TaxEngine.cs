@@ -44,9 +44,74 @@ namespace Bu.CLASS_PAYROLL
             List<TaxBracketDto> brackets,
             bool isResident = true)
         {
+            return CalculateMonthlyTax(
+                idbl, manv, makycong, grossTaxableIncome, dependentCount, insuranceDeduction,
+                policy, brackets, isResident,
+                withholdingMethod: null,
+                hasCommitment08: false,
+                nonResidentTaxRate: policy?.THUE_SUAT_KHONG_CU_TRU ?? 0.20m,
+                roundingDecimals: 2,
+                roundingMode: MidpointRounding.ToEven);
+        }
+
+        public TaxCalculationResult CalculateMonthlyTax(
+            decimal idbl,
+            decimal manv,
+            decimal makycong,
+            decimal grossTaxableIncome,
+            int dependentCount,
+            decimal insuranceDeduction,
+            TaxPolicyDto policy,
+            List<TaxBracketDto> brackets,
+            bool isResident,
+            string withholdingMethod,
+            bool hasCommitment08,
+            decimal nonResidentTaxRate,
+            int roundingDecimals,
+            MidpointRounding roundingMode)
+        {
             if (policy == null) throw new ArgumentNullException(nameof(policy));
             if (brackets == null || brackets.Count == 0) throw new ArgumentNullException(nameof(brackets));
 
+            // 1. Cá nhân không cư trú (D4c): không áp giảm trừ gia cảnh/bảo hiểm, thuế suất cố định lấy từ chính sách (mặc định 20%)
+            if (!isResident || string.Equals(withholdingMethod, "KHONG_CU_TRU", StringComparison.OrdinalIgnoreCase))
+            {
+                decimal taxable = Math.Max(0m, grossTaxableIncome);
+                decimal rate = nonResidentTaxRate > 0m ? nonResidentTaxRate : (policy.THUE_SUAT_KHONG_CU_TRU ?? 0.20m);
+                return new TaxCalculationResult
+                {
+                    GrossTaxableIncome = grossTaxableIncome,
+                    PersonalDeduction = 0m,
+                    DependentDeduction = 0m,
+                    InsuranceDeduction = 0m,
+                    TotalDeductions = 0m,
+                    TaxableAssessableIncome = taxable,
+                    TotalTax = Money.Round(taxable * rate, roundingDecimals, roundingMode)
+                };
+            }
+
+            // 2. Hợp đồng dưới 3 tháng / thử việc: khấu trừ 10% tại nguồn từ ngưỡng trở lên trừ khi có cam kết 08 (D4b)
+            if (string.Equals(withholdingMethod, "KHAU_TRU_10", StringComparison.OrdinalIgnoreCase))
+            {
+                decimal threshold = policy.NGUONG_KHAU_TRU_10 ?? 2000000m;
+                decimal rate10 = policy.THUE_SUAT_KHAU_TRU_10 ?? 0.10m;
+                decimal taxable = Math.Max(0m, grossTaxableIncome);
+                decimal tax = (!hasCommitment08 && taxable >= threshold)
+                    ? Money.Round(taxable * rate10, roundingDecimals, roundingMode)
+                    : 0m;
+                return new TaxCalculationResult
+                {
+                    GrossTaxableIncome = grossTaxableIncome,
+                    PersonalDeduction = 0m,
+                    DependentDeduction = 0m,
+                    InsuranceDeduction = 0m,
+                    TotalDeductions = 0m,
+                    TaxableAssessableIncome = taxable,
+                    TotalTax = tax
+                };
+            }
+
+            // 3. Cá nhân cư trú, hợp đồng từ 3 tháng trở lên: biểu lũy tiến từng phần
             var result = new TaxCalculationResult
             {
                 GrossTaxableIncome = grossTaxableIncome,
@@ -57,13 +122,6 @@ namespace Bu.CLASS_PAYROLL
 
             result.TotalDeductions = result.PersonalDeduction + result.DependentDeduction + result.InsuranceDeduction;
             result.TaxableAssessableIncome = Math.Max(0m, grossTaxableIncome - result.TotalDeductions);
-
-            if (!isResident)
-            {
-                // Non-resident flat 20% on gross taxable income
-                result.TotalTax = Math.Round(grossTaxableIncome * 0.20m, 2);
-                return result;
-            }
 
             if (result.TaxableAssessableIncome <= 0m)
             {
@@ -82,7 +140,7 @@ namespace Bu.CLASS_PAYROLL
                 if (result.TaxableAssessableIncome > canDuoi)
                 {
                     decimal incomeInBracket = Math.Min(result.TaxableAssessableIncome, canTren) - canDuoi;
-                    decimal taxInBracket = Math.Round(incomeInBracket * b.THUE_SUAT, 2);
+                    decimal taxInBracket = Money.Round(incomeInBracket * b.THUE_SUAT, roundingDecimals, roundingMode);
                     totalTax += taxInBracket;
 
                     result.BracketTraces.Add(new PayrollTaxTraceDto

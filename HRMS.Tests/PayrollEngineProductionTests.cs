@@ -297,6 +297,7 @@ namespace Bu.Tests
         [Test]
         public void Test_09_ExecuteFullPayrollRecalculation_IntegrationTest()
         {
+            HRMS.Tests.TestTargetGuard.EnsureSafeToMutate("Tính lương ghi TB_BANGLUONG (có thể xóa phiếu của NV bị bỏ qua)");
             // Execute recalculation for period 202609 (Sep 2026 - H2 rules)
             // Preserving the 7 intentional unverified attendance exceptions (MANV 5, 6, 7, 8, 9, 17, 18)
             var run = _payrollEngine.ExecuteFullPayrollRecalculation(2026, 9, "UNIT_TEST_USER");

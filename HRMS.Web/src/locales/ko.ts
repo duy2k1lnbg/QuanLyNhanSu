@@ -1466,7 +1466,14 @@ export const ko: LocaleType = {
     "ruleCALCULATION_REQUIRED": "유효한 근태 버전을 기록하도록 재계산하세요: PC > 근태 > 급여표 > 급여 계산.",
     "ruleINPUT_CHANGED": "근태 또는 개인 정보가 변경되었습니다. 근태를 다시 공개하고 급여를 재계산하세요.",
     "ruleINVALID_TOTALS": "금액이 없거나 수입에서 공제한 금액과 실지급액이 다릅니다. 상세 내역을 확인하고 재계산하세요.",
-    "ruleUNSUPPORTED_STATE": "공개할 수 없는 상태입니다. 급여표에서 확인하세요."
+    "ruleUNSUPPORTED_STATE": "공개할 수 없는 상태입니다. 급여표에서 확인하세요.",
+    "ruleSKIPPED_EMPLOYEES": "해당 기간에 계약이 있으나 아직 급여명세서가 없고 제외 처리되지 않은 직원이 있습니다. Desktop에서 처리하세요: 추가 계산 또는 '이번 기간 미지급' 표시.",
+    "skippedDesktopHint": "Desktop에서 처리하세요: 추가 계산 또는 '이번 기간 미지급' 표시.",
+    "skippedCount": "급여명세서 미생성 직원 {count}명 (최대 20명 표시):",
+    "blockerDetailTitle": "대상 직원 상세 ({count}명, 최대 20명 표시):",
+    "colEmployeeId": "사번",
+    "colEmployeeName": "성명",
+    "colReason": "사유"
 },
 
 };

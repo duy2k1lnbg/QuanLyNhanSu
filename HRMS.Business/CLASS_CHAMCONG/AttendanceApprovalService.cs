@@ -29,16 +29,19 @@ namespace Bu.CLASS_CHAMCONG
 
         private static void InvalidateOpenPeriods(OracleConnection conn,OracleTransaction tx,DateTime start,DateTime end)
         {
-            // Use the same period locks as the publisher; reject edits to frozen periods.
+            // Cùng quy tắc với trigger CC_TOUCH_PERIOD (V1_48): chỉ kỳ ĐÃ CÔNG BỐ LƯƠNG mới bất biến.
+            // Kỳ đã khóa sổ (KHOA=1) nhưng chưa công bố lương vẫn nhận đơn đã duyệt; revision tăng nên
+            // bước tính lương sẽ yêu cầu mở khóa -> công bố lại công -> khóa lại trước khi tính.
             for (var month=new DateTime(start.Year,start.Month,1); month<=end; month=month.AddMonths(1))
             {
                 int period=month.Year*100+month.Month;
-                using (var cmd=new OracleCommand("SELECT NVL(KHOA,0) FROM HR.TB_KYCONG WHERE MAKYCONG=:period FOR UPDATE",conn))
+                string ky=(period%100).ToString("00")+"/"+(period/100);
+                using (var cmd=new OracleCommand("SELECT NVL(LUONG_CONGBO_LOCKED,0) FROM HR.TB_KYCONG WHERE MAKYCONG=:period FOR UPDATE",conn))
                 {
                     cmd.Transaction=tx;cmd.BindByName=true;cmd.Parameters.Add("period",period);
-                    var locked=cmd.ExecuteScalar();
-                    if (locked==null) throw new InvalidOperationException("Kỳ công "+period+" chưa được tạo. Tạo kỳ công trước khi duyệt.");
-                    if (Convert.ToDecimal(locked)!=0) throw new InvalidOperationException("Kỳ công "+period+" đã khóa. Mở khóa theo quy trình trước khi điều chỉnh.");
+                    var frozen=cmd.ExecuteScalar();
+                    if (frozen==null) throw new Bu.CLASS_SYSTEM.BusinessException("PERIOD_MISSING","Kỳ công "+ky+" chưa được tạo. Mở Bảng công → Thêm kỳ "+ky+" trước khi duyệt đơn.");
+                    if (Convert.ToDecimal(frozen)!=0) throw new Bu.CLASS_SYSTEM.BusinessException("PAYROLL_FROZEN","Lương kỳ "+ky+" đã công bố nên không thể duyệt đơn làm thay đổi công của kỳ này. Ghi nhận chênh lệch bằng Điều chỉnh lương vào kỳ sau.");
                 }
                 using (var cmd=new OracleCommand("UPDATE HR.TB_KYCONG SET CONG_INPUT_REV=NVL(CONG_INPUT_REV,0)+1 WHERE MAKYCONG=:period",conn))
                 {

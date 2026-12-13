@@ -36,36 +36,73 @@ namespace Bu.CLASS_PAYROLL
             int? employeeConsent = null,
             int? notificationFiled = null)
         {
+            return EvaluateCompliance(
+                idbl, manv, makycong, actualHoursMonth, actualHoursYtdPrior, totalOtPayment, standardHourlyRate,
+                extendedEligible, employeeConsent, notificationFiled,
+                limits: null,
+                otTaxExemptionMode: "TOAN_BO_TRONG_GIOI_HAN",
+                ignoreComplianceStatus: false,
+                roundingDecimals: 2,
+                roundingMode: MidpointRounding.ToEven);
+        }
+
+        public OtComplianceSnapshotDto EvaluateCompliance(
+            decimal idbl,
+            decimal manv,
+            decimal makycong,
+            decimal actualHoursMonth,
+            decimal actualHoursYtdPrior,
+            decimal totalOtPayment,
+            decimal standardHourlyRate,
+            int? extendedEligible,
+            int? employeeConsent,
+            int? notificationFiled,
+            OtLimits limits,
+            string otTaxExemptionMode,
+            bool ignoreComplianceStatus,
+            int roundingDecimals,
+            MidpointRounding roundingMode)
+        {
+            decimal monthlyLimit = limits?.MonthlyStandardLimit ?? MONTHLY_STANDARD_LIMIT;
+            decimal annualLimit = limits?.AnnualStandardLimit ?? ANNUAL_STANDARD_LIMIT;
+            decimal annualExtended = limits?.AnnualExtendedLimit ?? ANNUAL_EXTENDED_LIMIT;
+
             decimal actualHoursYtdTotal = actualHoursYtdPrior + actualHoursMonth;
 
             // Determine effective annual ceiling
-            decimal effectiveAnnualLimit = ANNUAL_STANDARD_LIMIT;
+            decimal effectiveAnnualLimit = annualLimit;
             bool isExtendedApproved = extendedEligible == 1 && employeeConsent == 1;
             if (isExtendedApproved)
             {
-                effectiveAnnualLimit = ANNUAL_EXTENDED_LIMIT;
+                effectiveAnnualLimit = annualExtended;
             }
 
             // Legal monthly hours allowed
             decimal remainingAnnualQuota = Math.Max(0m, effectiveAnnualLimit - actualHoursYtdPrior);
-            decimal legalHoursAllowed = Math.Min(actualHoursMonth, Math.Min(MONTHLY_STANDARD_LIMIT, remainingAnnualQuota));
+            decimal legalHoursAllowed = Math.Min(actualHoursMonth, Math.Min(monthlyLimit, remainingAnnualQuota));
             decimal excessHours = Math.Max(0m, actualHoursMonth - legalHoursAllowed);
 
-            // Compliance status evaluation
+            // Compliance status evaluation (D9: hỗ trợ chế độ chỉ cảnh báo vượt giờ, không đòi cờ đồng ý/thông báo)
             string status;
-            if (actualHoursMonth > MONTHLY_STANDARD_LIMIT || actualHoursYtdTotal > effectiveAnnualLimit)
+            if (ignoreComplianceStatus)
+            {
+                status = (actualHoursMonth > monthlyLimit || actualHoursYtdTotal > annualLimit)
+                    ? "EXCEEDED_LEGAL_CAP"
+                    : "COMPLIANT";
+            }
+            else if (actualHoursMonth > monthlyLimit || actualHoursYtdTotal > effectiveAnnualLimit)
             {
                 status = "EXCEEDED_LEGAL_CAP";
             }
-            else if (actualHoursYtdTotal > ANNUAL_STANDARD_LIMIT && (!extendedEligible.HasValue || !employeeConsent.HasValue))
+            else if (actualHoursYtdTotal > annualLimit && (!extendedEligible.HasValue || !employeeConsent.HasValue))
             {
                 status = "INSUFFICIENT_DATA";
             }
-            else if (actualHoursYtdTotal > ANNUAL_STANDARD_LIMIT && !isExtendedApproved)
+            else if (actualHoursYtdTotal > annualLimit && !isExtendedApproved)
             {
                 status = "UNAPPROVED_EXTENSION";
             }
-            else if (actualHoursYtdTotal > ANNUAL_STANDARD_LIMIT && (notificationFiled == 0 || !notificationFiled.HasValue))
+            else if (actualHoursYtdTotal > annualLimit && (notificationFiled == 0 || !notificationFiled.HasValue))
             {
                 status = "UNNOTIFIED_EXTENSION";
             }
@@ -74,21 +111,28 @@ namespace Bu.CLASS_PAYROLL
                 status = "COMPLIANT";
             }
 
-            // Decree 253/2026/ND-CP Article 26: Tax Exemption Allocation
-            // Legal eligible OT payment is exempt from PIT; excess is taxable.
-            decimal exemptPayment;
-            decimal taxableExcess;
+            // D4a: Hỗ trợ 2 chế độ miễn thuế OT qua cột chính sách CACH_MIEN_THUE_OT:
+            //   - TOAN_BO_TRONG_GIOI_HAN (mặc định giữ nguyên hành vi cũ): miễn toàn bộ phần tiền OT trong giới hạn giờ hợp pháp.
+            //   - CHI_PHAN_CHENH_LECH: chỉ miễn phần trả cao hơn lương giờ bình thường (premium = legalPayment - legalHours * standardHourlyRate).
+            decimal legalAllowedPayment = 0m;
+            decimal exemptPayment = 0m;
+            decimal taxableExcess = 0m;
 
-            if (actualHoursMonth > 0 && totalOtPayment > 0)
+            if (actualHoursMonth > 0m && totalOtPayment > 0m)
             {
                 decimal legalRatio = legalHoursAllowed / actualHoursMonth;
-                exemptPayment = Math.Round(totalOtPayment * legalRatio, 2);
-                taxableExcess = totalOtPayment - exemptPayment;
-            }
-            else
-            {
-                exemptPayment = 0m;
-                taxableExcess = 0m;
+                legalAllowedPayment = Money.Round(totalOtPayment * legalRatio, roundingDecimals, roundingMode);
+
+                if (string.Equals(otTaxExemptionMode, "CHI_PHAN_CHENH_LECH", StringComparison.OrdinalIgnoreCase))
+                {
+                    decimal basePayForLegalHours = Money.Round(legalHoursAllowed * standardHourlyRate, roundingDecimals, roundingMode);
+                    exemptPayment = Math.Max(0m, Math.Min(legalAllowedPayment, legalAllowedPayment - basePayForLegalHours));
+                }
+                else
+                {
+                    exemptPayment = legalAllowedPayment;
+                }
+                taxableExcess = Math.Max(0m, totalOtPayment - exemptPayment);
             }
 
             return new OtComplianceSnapshotDto
@@ -96,9 +140,9 @@ namespace Bu.CLASS_PAYROLL
                 IDBL = idbl,
                 MANV = manv,
                 MAKYCONG = makycong,
-                MONTHLY_STANDARD_LIMIT = MONTHLY_STANDARD_LIMIT,
-                ANNUAL_STANDARD_LIMIT = ANNUAL_STANDARD_LIMIT,
-                ANNUAL_EXTENDED_LIMIT = ANNUAL_EXTENDED_LIMIT,
+                MONTHLY_STANDARD_LIMIT = monthlyLimit,
+                ANNUAL_STANDARD_LIMIT = annualLimit,
+                ANNUAL_EXTENDED_LIMIT = annualExtended,
                 ACTUAL_HOURS_MONTH = actualHoursMonth,
                 ACTUAL_HOURS_YTD = actualHoursYtdTotal,
                 LEGAL_HOURS_MONTH = legalHoursAllowed,
@@ -108,7 +152,7 @@ namespace Bu.CLASS_PAYROLL
                 NOTIFICATION_FILED = notificationFiled,
                 COMPLIANCE_STATUS = status,
                 TOTAL_OT_PAYMENT = totalOtPayment,
-                LEGAL_ALLOWED_PAYMENT = exemptPayment,
+                LEGAL_ALLOWED_PAYMENT = legalAllowedPayment,
                 EXEMPT_OT_PAYMENT = exemptPayment,
                 TAXABLE_EXCESS_PAYMENT = taxableExcess
             };

@@ -102,6 +102,7 @@ namespace Bu.Services.AI_Services.Core
 
             // 6. Xử lý các điều kiện lọc (Filters: số tiền phụ cấp, toán tử...)
             ResolveFilters(lower, result);
+            ResolvePolicyReference(lower, result, previousRequest, pendingClarification);
 
             // 7. Xử lý câu hỏi tiếp nối (Conversational resolution):
             // Ví dụ U11: "tháng trước đó thì sao?", HT03: "còn tháng 2?"
@@ -132,7 +133,7 @@ namespace Bu.Services.AI_Services.Core
             // 8. Phân giải Thực thể (Entities: nhân viên, mã nhân viên)
             if (result.SupportStatus == QuerySupportStatus.Supported && result.Domain != "GENERAL" && result.Domain != "CHAT_GENERAL" && result.Domain != "CHAT_SOCIAL" && result.Domain != "HR_HELP" && result.Domain != "POLICY")
             {
-                if (Regex.IsMatch(lower, @"\b(anh ấy|cô ấy|người đó|nhân viên đó|người này|nhân viên này|người vừa chọn|người được chọn|người vừa hỏi|người trên|đồng chí này|bạn này)\b"))
+                if (Regex.IsMatch(lower, @"\b(anh ấy|chị ấy|cô ấy|bạn ấy|người đó|nhân viên đó|người này|nhân viên này|người vừa chọn|người được chọn|người vừa hỏi|người trên|đồng chí này|bạn này)\b"))
                 {
                     var previousEmployees = previousRequest?.Entities.Where(e => e.EntityType == "EMPLOYEE").ToList() ?? new List<EntityMention>();
                     var ids = previousEmployees.SelectMany(e => e.ResolvedId.HasValue ? new[] { e.ResolvedId.Value } : e.Candidates.Select(c => c.Id)).Distinct().ToList();
@@ -173,6 +174,11 @@ namespace Bu.Services.AI_Services.Core
             if (result.Domain == "EMPLOYEE" && result.Operation == "LOOKUP" && result.Metric != "PROFILE" && result.RequestedScope != "SELF" && result.Entities.Count == 0 && !lower.Contains("nhân viên") && !lower.Contains("nhân sự")) { result.SupportStatus = QuerySupportStatus.Unsupported; result.UnsupportedReason = "Chưa xác định được nghiệp vụ hoặc đối tượng cần tra cứu."; }
             if (Regex.IsMatch(lower,@"\bngày\s+\d{1,2}/\d{1,2}") && result.Domain != "CONTRACT") { result.SupportStatus=QuerySupportStatus.Unsupported; result.UnsupportedReason="Truy vấn theo ngày cụ thể chưa được ánh xạ. Hãy chọn tháng và năm."; }
             // 10. Hoàn thiện ResolvedQuestion
+            if (result.Domain == "POLICY" && result.SupportStatus == QuerySupportStatus.Supported)
+            {
+                result.PolicyTopic = result.PolicyTopic ?? result.OriginalQuestion;
+                result.PolicyQuery = result.PolicyQuery ?? result.OriginalQuestion;
+            }
             result.ResolvedQuestion = BuildResolvedQuestion(result);
 
             return result;
@@ -327,6 +333,92 @@ namespace Bu.Services.AI_Services.Core
             }
         }
 
+
+        private static string[] PolicyWorkflows(string text)
+        {
+            text = (text ?? "").ToLowerInvariant();
+            var workflows = new List<string>();
+            if (Regex.IsMatch(text, @"sửa công|điều chỉnh công|chấm công")) workflows.Add("điều chỉnh công");
+            if (Regex.IsMatch(text, @"nghỉ phép|phép năm|ngày phép")) workflows.Add("nghỉ phép");
+            if (Regex.IsMatch(text, @"tăng ca|làm thêm")) workflows.Add("tăng ca");
+            if (Regex.IsMatch(text, @"tạm ứng|ứng lương")) workflows.Add("tạm ứng lương");
+            if (Regex.IsMatch(text, @"đổi ca|phân ca")) workflows.Add("đổi ca");
+            if (Regex.IsMatch(text, @"kỷ luật")) workflows.Add("xử lý kỷ luật");
+            return workflows.ToArray();
+        }
+
+        private static void SetPolicy(QueryUnderstandingResult result)
+        {
+            result.Domain = "POLICY"; result.Operation = "LOOKUP";
+            result.HasPolicyIntent = true; result.IsPolicyPure = true;
+            result.IntentSubtype = ChatIntentSubtype.HrPolicy;
+            result.SupportStatus = QuerySupportStatus.Supported; result.UnsupportedReason = null;
+        }
+
+        private static void ClarifyPolicyTopic(QueryUnderstandingResult result)
+        {
+            SetPolicy(result);
+            result.SupportStatus = QuerySupportStatus.NeedsClarification;
+            result.Clarification = new ClarificationPrompt {
+                Field = "POLICY_TOPIC",
+                Question = "Bạn đang hỏi thẩm quyền hoặc quy trình của yêu cầu nào: điều chỉnh công, nghỉ phép, tăng ca hay tạm ứng lương?"
+            };
+            foreach (var topic in new[] { "điều chỉnh công", "nghỉ phép", "tăng ca", "tạm ứng lương" })
+                result.Clarification.Options.Add(new ClarificationOption {
+                    Token = Guid.NewGuid().ToString("N"), Label = topic,
+                    Value = "Quy trình và thẩm quyền phê duyệt yêu cầu " + topic
+                });
+        }
+
+        private static void ResolvePolicyReference(string lower, QueryUnderstandingResult result,
+            QueryUnderstandingResult previous, ClarificationPrompt pending)
+        {
+            bool reference = Regex.IsMatch(lower,
+                @"\b(yêu cầu|đơn|quy trình|thủ tục|quy định|chính sách|nội quy|việc|trường hợp|nội dung|văn bản)\s+(đó|này|trên|vừa nêu)\b|\b(điều đó|điều này|cái đó|cái này|như trên|nó)\b");
+            bool authority = Regex.IsMatch(lower, @"\b(thẩm quyền|ai|người nào|cấp nào)\b.*\b(phê duyệt|duyệt|chấp thuận)\b")
+                && !Regex.IsMatch(lower, @"\bđã\s+(phê duyệt|duyệt|chấp thuận)\b");
+            var currentTopics = PolicyWorkflows(lower);
+            if (pending?.Field == "POLICY_TOPIC")
+            {
+                if (currentTopics.Length != 1) { ClarifyPolicyTopic(result); return; }
+                SetPolicy(result);
+                result.PolicyTopic = "Quy trình và thẩm quyền phê duyệt yêu cầu " + currentTopics[0];
+                result.PolicyQuery = result.PolicyTopic;
+                return;
+            }
+            if (!reference && !authority) return;
+            if (currentTopics.Length == 1 && authority)
+            {
+                SetPolicy(result); result.PolicyTopic = result.OriginalQuestion;
+                result.PolicyQuery = result.OriginalQuestion; return;
+            }
+            if (previous?.Domain != "POLICY")
+            {
+                if (authority) ClarifyPolicyTopic(result);
+                else if (reference)
+                {
+                    result.Domain = "GENERAL"; result.Operation = "CLARIFY";
+                    result.SupportStatus = QuerySupportStatus.NeedsClarification;
+                    result.UnsupportedReason = null;
+                    result.Clarification = new ClarificationPrompt {
+                        Field = "REFERENCE_TOPIC", Question = "Bạn đang nhắc tới yêu cầu, quy định hay đối tượng nào? Hãy nêu rõ nội dung để tôi tra cứu đúng."
+                    };
+                }
+                return;
+            }
+            // Explicit new policy topics must not inherit an unrelated prior topic.
+            if (!reference && result.HasPolicyIntent && !authority) return;
+            string topic = previous.PolicyTopic ?? previous.OriginalQuestion;
+            if (string.IsNullOrWhiteSpace(topic) || (authority && PolicyWorkflows(topic).Length != 1))
+            {
+                ClarifyPolicyTopic(result); return;
+            }
+            SetPolicy(result);
+            result.PolicyTopic = topic;
+            result.PolicyQuery = topic + "\nCâu hỏi tiếp nối: " + result.OriginalQuestion;
+            result.Assumptions.Add("Liên kết từ ám chỉ với chủ đề quy chế của lượt trước; tra cứu lại bằng quyền hiện tại.");
+        }
+
         private void ResolveDomainAndMetric(string lower, QueryUnderstandingResult result)
         {
             // 0. Nhận diện các câu chào hỏi, trợ giúp hoặc hỏi về năng lực của trợ lý AI (HR_HELP)
@@ -409,6 +501,14 @@ namespace Bu.Services.AI_Services.Core
             if (hasPolicyKeyword)
             {
                 result.HasPolicyIntent = true;
+            }
+
+            bool procedural = Regex.IsMatch(lower, @"\b(nội quy|quy chế|quy tắc ứng xử|quy trình|thẩm quyền)\b");
+            bool personalData = Regex.IsMatch(lower, @"\b(của tôi|của mình|manv|mã nhân viên)\b");
+            if (procedural && !personalData)
+            {
+                SetPolicy(result);
+                return;
             }
 
             // 0.4 Kỷ luật lao động, nghỉ lễ tết (HR_POLICY)

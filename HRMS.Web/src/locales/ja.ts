@@ -1466,7 +1466,14 @@ export const ja: LocaleType = {
     "ruleCALCULATION_REQUIRED": "有効な勤怠版を記録するため再計算してください：PC > 勤怠 > 給与表 > 給与計算。",
     "ruleINPUT_CHANGED": "勤怠または登録情報が変更されました。勤怠を再公開し、給与を再計算してください。",
     "ruleINVALID_TOTALS": "金額不足または収入・控除と手取り額が一致しません。詳細を確認し再計算してください。",
-    "ruleUNSUPPORTED_STATE": "公開できない状態です。給与表で確認してください。"
+    "ruleUNSUPPORTED_STATE": "公開できない状態です。給与表で確認してください。",
+    "ruleSKIPPED_EMPLOYEES": "この期間に契約がある従業員のうち、給与明細が未計算かつ除外未設定の人がいます。Desktopで処理してください：追加計算または「今期支給対象外」を設定します。",
+    "skippedDesktopHint": "Desktopで処理してください：追加計算または「今期支給対象外」を設定してください。",
+    "skippedCount": "給与明細未計算の従業員 {count}名（最大20名表示）：",
+    "blockerDetailTitle": "対象従業員の詳細（{count}名、最大20名表示）：",
+    "colEmployeeId": "社員番号",
+    "colEmployeeName": "氏名",
+    "colReason": "理由"
 },
 
 };

@@ -109,42 +109,42 @@ namespace Bu.CLASS_CHAMCONG
             return list;
         }
 
-        public Bu.CLASS_PAYROLL.PayrollRunDto TinhLuongKyCong(int makycong, int iduser)
+        public Bu.CLASS_PAYROLL.PayrollRunResult TinhLuongKyCong(int makycong, int iduser)
         {
-            return TinhLuongKyCong(makycong, iduser, null);
+            return TinhLuongKyCong(makycong, iduser, null, System.Threading.CancellationToken.None);
         }
 
-        public Bu.CLASS_PAYROLL.PayrollRunDto TinhLuongKyCong(int makycong, int iduser, Action<int, int, string> progress)
+        public Bu.CLASS_PAYROLL.PayrollRunResult TinhLuongKyCong(int makycong, int iduser, Action<int, int, string> progress)
         {
-            using (var dbCheck = new MyEntities())
-            {
-                var kc = dbCheck.TB_KYCONG.FirstOrDefault(x => x.MAKYCONG == (decimal)makycong);
-                if (kc == null)
-                {
-                    throw new InvalidOperationException($"Không tìm thấy kỳ công {makycong} trong hệ thống.");
-                }
-                var isFrozen = dbCheck.Database.SqlQuery<decimal>(
-                    "SELECT NVL(LUONG_CONGBO_LOCKED,0) FROM TB_KYCONG WHERE MAKYCONG=:p0",
-                    new Oracle.ManagedDataAccess.Client.OracleParameter("p0", makycong)).FirstOrDefault() == 1;
-                if (isFrozen)
-                {
-                    throw new InvalidOperationException($"Kỳ công {makycong} đã công bố lương và khóa bất biến (LUONG_CONGBO_LOCKED = 1). Không được phép tính toán lại hoặc ghi đè bảng lương.");
-                }
-                if ((kc.KHOA ?? 0) != 1)
-                {
-                    throw new InvalidOperationException($"Kỳ công {makycong} chưa được khóa sổ (KHOA = 0). Yêu cầu khóa bảng công trước khi tính lương.");
-                }
-            }
+            return TinhLuongKyCong(makycong, iduser, progress, System.Threading.CancellationToken.None);
+        }
 
-            int nam = makycong / 100;
-            int thang = makycong % 100;
+        /// <summary>
+        /// Tính lương cả kỳ. Người thiếu dữ liệu bị bỏ qua (xem <see cref="Bu.CLASS_PAYROLL.PayrollRunResult.Skipped"/>);
+        /// lỗi cấp kỳ ném <see cref="Bu.CLASS_PAYROLL.PayrollBlockedException"/>. Hủy chỉ có tác dụng trước bước ghi.
+        /// </summary>
+        public Bu.CLASS_PAYROLL.PayrollRunResult TinhLuongKyCong(int makycong, int iduser, Action<int, int, string> progress, System.Threading.CancellationToken cancellationToken)
+        {
+            return Run(makycong, iduser, null, progress, cancellationToken);
+        }
 
-            progress?.Invoke(10, 100, "Đang khởi tạo engine tính lương theo chính sách...");
+        /// <summary>
+        /// Tính bổ sung riêng các nhân viên trong danh sách (sau khi đã xử lý dữ liệu của họ). Không đụng phiếu của người khác.
+        /// </summary>
+        public Bu.CLASS_PAYROLL.PayrollRunResult TinhBoSung(int makycong, IEnumerable<decimal> manvs, int iduser, Action<int, int, string> progress, System.Threading.CancellationToken cancellationToken)
+        {
+            var list = (manvs ?? Enumerable.Empty<decimal>()).Distinct().ToList();
+            if (list.Count == 0) throw new ArgumentException("Chưa chọn nhân viên nào để tính bổ sung.", nameof(manvs));
+            return Run(makycong, iduser, list, progress, cancellationToken);
+        }
+
+        private Bu.CLASS_PAYROLL.PayrollRunResult Run(int makycong, int iduser, IReadOnlyCollection<decimal> onlyEmployees, Action<int, int, string> progress, System.Threading.CancellationToken cancellationToken)
+        {
+            if (!Bu.CLASS_PAYROLL.PayrollReadinessService.IsValidPeriod(makycong))
+                throw new ArgumentException($"Kỳ {makycong} không hợp lệ (định dạng yyyyMM).", nameof(makycong));
+            // Kỳ không tồn tại / chưa khóa / đã công bố: engine báo lỗi cấp kỳ có mã cụ thể (P01, P02, P03).
             var engine = new Bu.CLASS_PAYROLL.PayrollEngine();
-            progress?.Invoke(40, 100, "Đang tính toán lương, bảo hiểm, công đoàn và thuế TNCN theo chính sách...");
-            var result = engine.ExecuteFullPayrollRecalculation(nam, thang, "USER_" + iduser);
-            progress?.Invoke(100, 100, $"Hoàn tất tính toán bảng lương kỳ {makycong} ({result.SUCCESS_COUNT}/{result.TOTAL_EMPLOYEES} nhân sự).");
-            return result;
+            return engine.ExecutePayroll(makycong / 100, makycong % 100, "USER_" + iduser, onlyEmployees, progress, cancellationToken);
         }
     }
 }

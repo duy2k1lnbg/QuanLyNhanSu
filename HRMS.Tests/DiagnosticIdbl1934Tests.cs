@@ -135,7 +135,15 @@ namespace Bu.Tests
         }
     }
 
+    /// <summary>
+    /// NGUY HIỂM: Test_02 DROP (PURGE) 19 bảng lương, sequence, trigger TRG_LOCK_* và cột TB_BANGLUONG
+    /// trên DB thật rồi mới chạy lại V1_16. Nếu fixture IDBL=1934 không tồn tại, test dừng giữa chừng
+    /// và để lại schema bị xóa. Chỉ chạy trên DB dùng một lần, khi đặt biến môi trường
+    /// HRMS_ALLOW_DESTRUCTIVE_DB_TESTS=1 và chọn chạy tường minh.
+    /// </summary>
     [TestFixture]
+    [Explicit("Xóa bảng lương trên DB thật – chỉ chạy tường minh trên DB thử nghiệm dùng một lần.")]
+    [Category("DestructiveDatabase")]
     public class DiagnosticIdbl1934Tests
     {
         private const string ConnectionString = "DATA SOURCE=localhost:1521/orcl;PASSWORD=hr;USER ID=HR";
@@ -495,6 +503,13 @@ namespace Bu.Tests
 
         private static void Teardown_V1_16_Objects(OracleConnection conn)
         {
+            if (Environment.GetEnvironmentVariable("HRMS_ALLOW_DESTRUCTIVE_DB_TESTS") != "1")
+                Assert.Ignore("Bỏ qua: teardown xóa bảng lương. Đặt HRMS_ALLOW_DESTRUCTIVE_DB_TESTS=1 trên DB thử nghiệm dùng một lần để chạy.");
+            using (var check = new OracleCommand("SELECT COUNT(*) FROM TB_BANGLUONG WHERE IDBL = 1934", conn))
+            {
+                if (Convert.ToInt32(check.ExecuteScalar()) == 0)
+                    Assert.Ignore("Bỏ qua: không có fixture IDBL=1934 nên migration V1_16 sẽ không tạo lại được các bảng vừa xóa.");
+            }
             var triggers = new[] {
                 "TRG_LOCK_LUONG_POLICY", "TRG_LOCK_BHXH_POLICY", "TRG_LOCK_BHXH_VUNG",
                 "TRG_LOCK_CONGDOAN_POLICY", "TRG_LOCK_THUE_POLICY", "TRG_LOCK_THUE_BAC"

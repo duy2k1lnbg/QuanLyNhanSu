@@ -1466,7 +1466,14 @@ export const zhCN: LocaleType = {
     "ruleCALCULATION_REQUIRED": "请重新计算以记录有效考勤版本：PC > 考勤 > 工资表 > 计算工资。",
     "ruleINPUT_CHANGED": "考勤或档案数据已更改，请重新发布考勤并重新计算工资。",
     "ruleINVALID_TOTALS": "金额缺失或收入减扣除与实发不一致，请核对工资明细并重算。",
-    "ruleUNSUPPORTED_STATE": "该工资单状态不可发布，请在工资表中处理。"
+    "ruleUNSUPPORTED_STATE": "该工资单状态不可发布，请在工资表中处理。",
+    "ruleSKIPPED_EMPLOYEES": "该期间仍有在合同期内但尚未生成工资单且未标记不发薪的员工。请在Desktop上处理：补充计算或标记为本期不发薪。",
+    "skippedDesktopHint": "请在Desktop上处理：补充计算或标记为本期不发薪。",
+    "skippedCount": "{count}名员工尚未生成工资单（最多显示20人）：",
+    "blockerDetailTitle": "受影响员工明细（共{count}人，最多显示20人）：",
+    "colEmployeeId": "员工编号",
+    "colEmployeeName": "姓名",
+    "colReason": "原因"
 },
 
 };

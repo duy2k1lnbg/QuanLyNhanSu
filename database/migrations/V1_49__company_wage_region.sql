@@ -1,0 +1,73 @@
+SET DEFINE OFF;
+WHENEVER SQLERROR EXIT FAILURE ROLLBACK;
+-- V1_49: add company wage region (TB_CONGTY.VUNG_LUONG). UTF-8.
+-- Execute as HR during a maintenance window. Idempotent and safe to re-run.
+-- Column is nullable initially so existing companies remain valid until populated in FrmCongTy.
+
+DECLARE
+    n NUMBER;
+BEGIN
+    SELECT COUNT(*) INTO n FROM USER_TABLES WHERE TABLE_NAME = 'TB_CONGTY';
+    IF n <> 1 THEN
+        RAISE_APPLICATION_ERROR(-20049, 'Preflight missing table TB_CONGTY; no DDL applied.');
+    END IF;
+
+    SELECT COUNT(*) INTO n FROM USER_TAB_COLUMNS WHERE TABLE_NAME = 'TB_CONGTY' AND COLUMN_NAME = 'IDCTY';
+    IF n <> 1 THEN
+        RAISE_APPLICATION_ERROR(-20049, 'Preflight missing TB_CONGTY.IDCTY; no DDL applied.');
+    END IF;
+
+    SELECT COUNT(*) INTO n FROM USER_TAB_COLUMNS WHERE TABLE_NAME = 'TB_CONGTY' AND COLUMN_NAME = 'TENCTY';
+    IF n <> 1 THEN
+        RAISE_APPLICATION_ERROR(-20049, 'Preflight missing TB_CONGTY.TENCTY; no DDL applied.');
+    END IF;
+END;
+/
+
+DECLARE
+    n NUMBER;
+BEGIN
+    SELECT COUNT(*) INTO n
+    FROM USER_TAB_COLUMNS
+    WHERE TABLE_NAME = 'TB_CONGTY'
+      AND COLUMN_NAME = 'VUNG_LUONG';
+
+    IF n = 0 THEN
+        EXECUTE IMMEDIATE 'ALTER TABLE TB_CONGTY ADD (VUNG_LUONG NUMBER(1) NULL)';
+    END IF;
+END;
+/
+
+DECLARE
+    n NUMBER;
+BEGIN
+    SELECT COUNT(*) INTO n
+    FROM USER_CONSTRAINTS
+    WHERE TABLE_NAME = 'TB_CONGTY'
+      AND CONSTRAINT_NAME = 'CK_CONGTY_VUNG_LUONG';
+
+    IF n = 0 THEN
+        EXECUTE IMMEDIATE 'ALTER TABLE TB_CONGTY ADD CONSTRAINT CK_CONGTY_VUNG_LUONG CHECK (VUNG_LUONG IS NULL OR VUNG_LUONG IN (1, 2, 3, 4))';
+    END IF;
+END;
+/
+
+COMMENT ON COLUMN TB_CONGTY.VUNG_LUONG IS 'Vùng lương tối thiểu áp dụng cho công ty (1=Vùng I, 2=Vùng II, 3=Vùng III, 4=Vùng IV; NULL nếu chưa khai báo).'
+/
+
+DECLARE
+    has_sv NUMBER;
+    has_v  NUMBER;
+BEGIN
+    SELECT COUNT(*) INTO has_sv FROM USER_TABLES WHERE TABLE_NAME = 'SCHEMA_VERSION';
+    IF has_sv = 1 THEN
+        EXECUTE IMMEDIATE 'SELECT COUNT(*) FROM SCHEMA_VERSION WHERE VERSION = ''1.49''' INTO has_v;
+        IF has_v = 0 THEN
+            EXECUTE IMMEDIATE 'INSERT INTO SCHEMA_VERSION (VERSION, DESCRIPTION, TYPE, SCRIPT, INSTALLED_BY, INSTALLED_ON, SUCCESS) VALUES (''1.49'', ''Add TB_CONGTY.VUNG_LUONG (1..4) for company wage region'', ''SQL'', ''V1_49__company_wage_region.sql'', USER, SYSTIMESTAMP, 1)';
+        END IF;
+    END IF;
+END;
+/
+
+COMMIT;
+

@@ -227,7 +227,7 @@ namespace HRMS_API.Controllers
                             Total = execResult.TotalRecords,
                             HasMore = execResult.HasMore,
                             AsOf = execResult.AsOf,
-                            SourcePublicLabel = execResult.Provenance ?? "Cơ sở dữ liệu an toàn AI_READONLY"
+                            SourcePublicLabel = execResult.Provenance
                         },
                         Data = execResult.Data != null ? ConvertDataTableToDto(execResult.Data) : null
                     };
@@ -347,6 +347,24 @@ namespace HRMS_API.Controllers
                 System.Diagnostics.Trace.TraceError("Lỗi trong GetOutboxStatus: " + ex.ToString());
                 return InternalServerError();
             }
+        }
+
+        [HttpGet]
+        [Route("cache-status")]
+        [JwtAuthorize(RequireAdmin = true)]
+        public IHttpActionResult GetCacheStatus()
+        {
+            var cache = Bu.Services.AI_Services.Memory.AiCacheCoordinator.Instance;
+            return Ok(new {
+                success = true,
+                processId = System.Diagnostics.Process.GetCurrentProcess().Id,
+                storage = "process_memory",
+                embedding = cache.GetEmbeddingMetrics(),
+                results = cache.GetResultMetrics(),
+                embeddingTtlSeconds = Bu.Services.AI_Services.Memory.AiCacheCoordinator.EmbeddingTtlSeconds,
+                resultTtlSeconds = Bu.Services.AI_Services.Memory.AiCacheCoordinator.ResultTtlSeconds,
+                resultEligibility = "EMPLOYEE COUNT with source revision; no payroll, personal data or generated-answer cache"
+            });
         }
 
         /// <summary>

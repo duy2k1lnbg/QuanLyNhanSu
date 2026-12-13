@@ -6,11 +6,13 @@ using System.Data;
 using System.Drawing;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Bu.CLASS_CHAMCONG;
+using Bu.CLASS_PAYROLL;
+using Bu.CLASS_SYSTEM;
 using DA;
-using DevExpress.XtraSplashScreen;
 
 namespace QLyNSu.FORM_CHAMCONG
 {
@@ -19,6 +21,16 @@ namespace QLyNSu.FORM_CHAMCONG
         private BANGLUONG _bangluong;
         private KYCONG _kycong;
         private bool _isCalculating;
+        private int _pendingGeneration;
+        private int _currentPendingCount;
+        private CancellationTokenSource _calcCts;
+
+        private LabelControl _lblLyDoKhongTinh;
+        private SimpleButton _btnPendingEmployees;
+        private Panel _calcProgressPanel;
+        private System.Windows.Forms.ProgressBar _calcProgressBar;
+        private LabelControl _calcProgressLabel;
+        private SimpleButton _btnCancelCalc;
 
         public FrmBangLuong()
         {
@@ -27,10 +39,99 @@ namespace QLyNSu.FORM_CHAMCONG
             var preparation = new DevExpress.XtraBars.BarButtonItem(barManager1, Functions.TranslationManager.Translate("Quy trình tính lương"));
             preparation.ItemClick += async (s, e) => await OpenPreparation();
             bar1.AddItem(preparation);
-            var publication=new DevExpress.XtraBars.BarButtonItem(barManager1,Functions.TranslationManager.Translate("Công bố lương"));
-            publication.ItemClick+=async(s,e)=>await OpenPublication();
+            var publication = new DevExpress.XtraBars.BarButtonItem(barManager1, Functions.TranslationManager.Translate("Công bố lương"));
+            publication.ItemClick += async (s, e) => await OpenPublication();
             bar1.AddItem(publication);
             Functions.DesktopTypography.Apply(this, barManager1);
+            EnsureDynamicControls();
+            FormClosing += FrmBangLuong_FormClosing;
+        }
+
+        private static string T(string text) => Functions.TranslationManager.Translate(text);
+        private static string PeriodText(int period) => $"{period % 100:00}/{period / 100}";
+
+        private void EnsureDynamicControls()
+        {
+            var host = btnTinhLuongCong.Parent;
+            if (host != null && _btnPendingEmployees == null)
+            {
+                _btnPendingEmployees = new SimpleButton
+                {
+                    Location = new Point(btnTinhLuongCong.Right + 12, btnTinhLuongCong.Top),
+                    Size = new Size(215, btnTinhLuongCong.Height),
+                    Visible = false,
+                    Text = T("Nhân viên chưa tính: 0")
+                };
+                _btnPendingEmployees.Appearance.BackColor = Color.FromArgb(255, 243, 224);
+                _btnPendingEmployees.Appearance.ForeColor = Color.FromArgb(168, 72, 0);
+                _btnPendingEmployees.Appearance.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+                _btnPendingEmployees.Appearance.Options.UseBackColor = true;
+                _btnPendingEmployees.Appearance.Options.UseForeColor = true;
+                _btnPendingEmployees.Appearance.Options.UseFont = true;
+                _btnPendingEmployees.ToolTip = T("Mở danh sách nhân viên có hợp đồng nhưng chưa có phiếu lương để tính bổ sung hoặc loại trừ.");
+                _btnPendingEmployees.Click += async (s, e) => await OpenPendingEmployees();
+                host.Controls.Add(_btnPendingEmployees);
+                _btnPendingEmployees.BringToFront();
+            }
+
+            if (_calcProgressPanel == null && splitContainer1?.Panel2 != null)
+            {
+                _calcProgressPanel = new Panel
+                {
+                    Dock = DockStyle.Top,
+                    Height = 46,
+                    Visible = false,
+                    Padding = new Padding(10, 6, 10, 6),
+                    BackColor = Color.FromArgb(236, 244, 254)
+                };
+                _calcProgressBar = new System.Windows.Forms.ProgressBar
+                {
+                    Dock = DockStyle.Left,
+                    Width = 240,
+                    Minimum = 0,
+                    Maximum = 100
+                };
+                _calcProgressLabel = new LabelControl
+                {
+                    Dock = DockStyle.Fill,
+                    AutoSizeMode = LabelAutoSizeMode.None,
+                    Padding = new Padding(12, 0, 12, 0)
+                };
+                _calcProgressLabel.Appearance.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+                _calcProgressLabel.Appearance.Options.UseFont = true;
+                _calcProgressLabel.Appearance.TextOptions.VAlignment = DevExpress.Utils.VertAlignment.Center;
+
+                _btnCancelCalc = new SimpleButton
+                {
+                    Text = T("Hủy tính lương"),
+                    Dock = DockStyle.Right,
+                    Width = 130
+                };
+                _btnCancelCalc.Click += (s, e) => CancelCalculation();
+
+                _calcProgressPanel.Controls.Add(_calcProgressLabel);
+                _calcProgressPanel.Controls.Add(_calcProgressBar);
+                _calcProgressPanel.Controls.Add(_btnCancelCalc);
+                splitContainer1.Panel2.Controls.Add(_calcProgressPanel);
+                _calcProgressPanel.BringToFront();
+            }
+        }
+
+        private void FrmBangLuong_FormClosing(object sender, FormClosingEventArgs e)
+        {
+            if (_isCalculating)
+            {
+                if (_calcCts != null && !_calcCts.IsCancellationRequested) CancelCalculation();
+                e.Cancel = true;
+            }
+        }
+
+        private void CancelCalculation()
+        {
+            if (_calcCts == null || _calcCts.IsCancellationRequested) return;
+            if (_btnCancelCalc != null) _btnCancelCalc.Enabled = false;
+            if (_calcProgressLabel != null) _calcProgressLabel.Text = T("Đang hủy tính lương...");
+            try { _calcCts.Cancel(); } catch (ObjectDisposedException) { }
         }
 
         private async void FrmBangLuong_Load(object sender, EventArgs e)
@@ -47,13 +148,9 @@ namespace QLyNSu.FORM_CHAMCONG
 
         private void ConfigureGrid()
         {
-            // 1. Tắt tự động co ép cột vào khung hình (cho phép các cột mở rộng theo độ rộng thực tế)
             gvBangLuong.OptionsView.ColumnAutoWidth = false;
-
-            // 2. Luôn hiển thị thanh cuộn ngang dưới đáy bảng
             gvBangLuong.HorzScrollVisibility = DevExpress.XtraGrid.Views.Base.ScrollVisibility.Always;
 
-            // 3. Tối ưu tiêu đề cột (wrap text, căn giữa, tăng chiều cao header)
             gvBangLuong.Appearance.HeaderPanel.Font = new Font("Tahoma", 8.25f, FontStyle.Bold);
             gvBangLuong.Appearance.HeaderPanel.Options.UseFont = true;
             gvBangLuong.Appearance.HeaderPanel.TextOptions.WordWrap = DevExpress.Utils.WordWrap.Wrap;
@@ -62,31 +159,29 @@ namespace QLyNSu.FORM_CHAMCONG
             gvBangLuong.ColumnPanelRowHeight = 36;
             gvBangLuong.RowHeight = 26;
 
-            var statusColumn=gvBangLuong.Columns.ColumnByFieldName("TRANG_THAI") ?? gvBangLuong.Columns.AddVisible("TRANG_THAI");
-            statusColumn.Caption=Functions.TranslationManager.Translate("Kết quả lương");
-            statusColumn.VisibleIndex=2; statusColumn.MinWidth=140; statusColumn.Width=150;
-            gvBangLuong.CustomColumnDisplayText += (sender,args) => {
-                if(args.Column.FieldName!="TRANG_THAI") return;
-                var status=Convert.ToString(args.Value);
-                if(status=="CAN_TINH_LAI") args.DisplayText=Functions.TranslationManager.Translate("Cần tính lại");
-                else if(status=="CALCULATED") args.DisplayText=Functions.TranslationManager.Translate("Đã tính");
-                else if(status=="PUBLISHED") args.DisplayText=Functions.TranslationManager.Translate("Đã công bố");
-                else if(status=="LEGACY_READONLY") args.DisplayText=Functions.TranslationManager.Translate("Lương lịch sử");
+            var statusColumn = gvBangLuong.Columns.ColumnByFieldName("TRANG_THAI") ?? gvBangLuong.Columns.AddVisible("TRANG_THAI");
+            statusColumn.Caption = T("Kết quả lương");
+            statusColumn.VisibleIndex = 2; statusColumn.MinWidth = 140; statusColumn.Width = 150;
+            gvBangLuong.CustomColumnDisplayText += (sender, args) =>
+            {
+                if (args.Column.FieldName != "TRANG_THAI") return;
+                var status = Convert.ToString(args.Value);
+                if (status == "CAN_TINH_LAI") args.DisplayText = T("Cần tính lại");
+                else if (status == "CALCULATED") args.DisplayText = T("Đã tính");
+                else if (status == "PUBLISHED") args.DisplayText = T("Đã công bố");
+                else if (status == "LEGACY_READONLY") args.DisplayText = T("Lương lịch sử");
             };
 
             Functions.DesktopTypography.Grid(gvBangLuong);
 
-            // 4. Ghim cố định 2 cột đầu tiên (Mã NV và Họ Tên) bên trái khi cuộn ngang
             MANV.Fixed = DevExpress.XtraGrid.Columns.FixedStyle.Left;
             HOTEN.Fixed = DevExpress.XtraGrid.Columns.FixedStyle.Left;
 
-            // Bỏ giới hạn MaxWidth để Họ tên hiển thị đầy đủ
             MANV.MaxWidth = 0;
             HOTEN.MaxWidth = 0;
             MANV.MinWidth = 80;
             HOTEN.MinWidth = 180;
 
-            // 5. Căn lề phải cho tất cả cột số tiền và ngày công
             foreach (DevExpress.XtraGrid.Columns.GridColumn col in gvBangLuong.Columns)
             {
                 if (col.DisplayFormat.FormatType == DevExpress.Utils.FormatType.Numeric)
@@ -95,7 +190,6 @@ namespace QLyNSu.FORM_CHAMCONG
                 }
             }
 
-            // 6. Hiển thị dòng Footer tổng kết cuối bảng
             gvBangLuong.OptionsView.ShowFooter = true;
             MANV.Summary.Clear();
             MANV.Summary.Add(DevExpress.Data.SummaryItemType.Count, "MANV", "Tổng: {0} NV");
@@ -117,36 +211,43 @@ namespace QLyNSu.FORM_CHAMCONG
         {
             try
             {
-            cboKyCong.DataSource = await Functions.FormDataLoader.ReadAsync(this, () => _kycong.getList());
-            cboKyCong.DisplayMember = "MAKYCONG";
-            cboKyCong.ValueMember = "MAKYCONG";
-
+                cboKyCong.DataSource = await Functions.FormDataLoader.ReadAsync(this, () => _kycong.getList());
+                cboKyCong.DisplayMember = "MAKYCONG";
+                cboKyCong.ValueMember = "MAKYCONG";
             }
             catch (OperationCanceledException) { return; }
             catch (Exception ex) { Functions.FormDataLoader.ShowLoadError(this, ex); }
+        }
+
+        private int? SelectedPeriod()
+        {
+            if (cboKyCong.SelectedValue != null && int.TryParse(cboKyCong.SelectedValue.ToString(), out int makycong)
+                && PayrollReadinessService.IsValidPeriod(makycong))
+                return makycong;
+            return null;
         }
 
         private async Task LoadData()
         {
             try
             {
-            if (cboKyCong.SelectedValue != null && int.TryParse(cboKyCong.SelectedValue.ToString(), out int makycong))
-            {
+                var periodVal = SelectedPeriod();
+                if (!periodVal.HasValue) return;
+                int makycong = periodVal.Value;
+
                 var kc = await Functions.FormDataLoader.ReadAsync(this, () => _kycong.getItem(makycong));
                 bool isKhoa = kc != null && (kc.KHOA ?? 0) == 1;
                 bool isPayrollFrozen = await Functions.FormDataLoader.ReadAsync(this, () => _kycong.IsPayrollFrozen(makycong));
-                bool canEdit = Bu.CLASS_SYSTEM.UserSession.CanEdit("F_CC_BANGLUONG");
-                bool canCalculate = canEdit && isKhoa && !isPayrollFrozen;
+                bool canEdit = UserSession.CanEdit("F_CC_BANGLUONG");
+                bool canCalculate = !_isCalculating && canEdit && isKhoa && !isPayrollFrozen;
                 btnTinhLuong.Enabled = canCalculate;
                 btnTinhLuongCong.Enabled = canCalculate;
+                ShowCalculateBlockReason(makycong, kc != null, canEdit, isKhoa, isPayrollFrozen);
 
                 gcBangLuong.DataSource = await Functions.FormDataLoader.ReadAsync(this, () => _bangluong.getList(makycong));
                 gvBangLuong.OptionsBehavior.Editable = false;
 
-                // Tự động căn chỉnh độ rộng các cột vừa khít dữ liệu và tiêu đề
                 gvBangLuong.BestFitColumns();
-
-                // Đảm bảo các cột quan trọng không bị thu quá hẹp
                 MANV.Width = Math.Max(MANV.Width, 80);
                 HOTEN.Width = Math.Max(HOTEN.Width, 180);
                 MAKYCONG.Width = Math.Max(MAKYCONG.Width, 90);
@@ -169,11 +270,101 @@ namespace QLyNSu.FORM_CHAMCONG
                 THUE_TNCN.Width = Math.Max(THUE_TNCN.Width, 105);
                 KHOAN_TRU_KHAC.Width = Math.Max(KHOAN_TRU_KHAC.Width, 100);
                 THUC_LINH.Width = Math.Max(THUC_LINH.Width, 140);
-            }
 
+                // Tải số nhân viên chưa tính ở nền sau khi bảng lương hiển thị
+                _ = RefreshPendingBadgeAsync(makycong);
             }
             catch (OperationCanceledException) { return; }
             catch (Exception ex) { Functions.FormDataLoader.ShowLoadError(this, ex); }
+        }
+
+        private async Task RefreshPendingBadgeAsync(int makycong)
+        {
+            int gen = ++_pendingGeneration;
+            try
+            {
+                int count = await Functions.FormDataLoader.ReadAsync(this, () => new PayrollRunIssueService().CountPending(makycong));
+                if (IsDisposed || Disposing || gen != _pendingGeneration) return;
+                _currentPendingCount = count;
+                if (_btnPendingEmployees != null)
+                {
+                    _btnPendingEmployees.Visible = count > 0;
+                    _btnPendingEmployees.Text = T("Nhân viên chưa tính") + $": {count}";
+                    _btnPendingEmployees.Enabled = !_isCalculating && UserSession.CanView("F_CC_BANGLUONG");
+                }
+                RepositionHeaderControls();
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceWarning($"[FrmBangLuong] Không đếm được NV chưa tính kỳ {makycong}: {ex.Message}");
+                if (!IsDisposed && gen == _pendingGeneration && _btnPendingEmployees != null)
+                {
+                    _btnPendingEmployees.Visible = false;
+                    RepositionHeaderControls();
+                }
+            }
+        }
+
+        private void RepositionHeaderControls()
+        {
+            var host = btnTinhLuongCong.Parent;
+            if (host == null || _lblLyDoKhongTinh == null) return;
+            int left = (_btnPendingEmployees != null && _btnPendingEmployees.Visible)
+                ? _btnPendingEmployees.Right + 12
+                : btnTinhLuongCong.Right + 12;
+            _lblLyDoKhongTinh.Location = new Point(left, btnTinhLuongCong.Top - 4);
+            _lblLyDoKhongTinh.Size = new Size(Math.Max(220, host.ClientSize.Width - left - 16), btnTinhLuongCong.Height + 8);
+        }
+
+        /// <summary>Nói rõ vì sao nút Tính lương bị mờ và cần làm gì, thay vì để nút mờ im lặng.</summary>
+        private void ShowCalculateBlockReason(int makycong, bool periodExists, bool canEdit, bool isKhoa, bool isPayrollFrozen)
+        {
+            string ky = PeriodText(makycong);
+            string reason =
+                !periodExists ? $"Chưa có kỳ công {ky}. Mở Bảng công → Thêm kỳ." :
+                !canEdit ? "Cần quyền Sửa chức năng Bảng lương (F_CC_BANGLUONG) để tính lương. Liên hệ quản trị viên." :
+                isPayrollFrozen ? $"Lương kỳ {ky} đã công bố và khóa bất biến – không tính lại được. Dùng Điều chỉnh lương cho kỳ sau." :
+                !isKhoa ? $"Kỳ {ky} chưa khóa sổ bảng công. Mở Bảng công → công bố công, xử lý bất thường → Khóa sổ, rồi quay lại tính lương." :
+                null;
+            if (_lblLyDoKhongTinh == null)
+            {
+                var host = btnTinhLuongCong.Parent;
+                if (host == null) return;
+                _lblLyDoKhongTinh = new LabelControl
+                {
+                    AutoSizeMode = LabelAutoSizeMode.None,
+                    Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+                };
+                _lblLyDoKhongTinh.Appearance.ForeColor = Color.FromArgb(176, 72, 0);
+                _lblLyDoKhongTinh.Appearance.TextOptions.WordWrap = DevExpress.Utils.WordWrap.Wrap;
+                _lblLyDoKhongTinh.Appearance.TextOptions.VAlignment = DevExpress.Utils.VertAlignment.Center;
+                host.Controls.Add(_lblLyDoKhongTinh);
+                _lblLyDoKhongTinh.BringToFront();
+            }
+            RepositionHeaderControls();
+            _lblLyDoKhongTinh.Text = reason == null ? "" : T(reason);
+            _lblLyDoKhongTinh.Visible = reason != null;
+            btnTinhLuongCong.ToolTip = _lblLyDoKhongTinh.Text;
+            btnTinhLuong.Hint = _lblLyDoKhongTinh.Text;
+        }
+
+        private async Task OpenPendingEmployees()
+        {
+            if (_isCalculating) return;
+            var period = SelectedPeriod();
+            if (!period.HasValue) return;
+            if (!UserSession.CanView("F_CC_BANGLUONG")) return;
+            try
+            {
+                using (var frm = new FrmPayrollPendingEmployees(period.Value))
+                {
+                    await Functions.ChildFormWindow.ShowAsync(this, frm);
+                    if (!IsDisposed && frm.DataChanged) await LoadData();
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception error) { Functions.FormDataLoader.ShowLoadError(this, error); }
         }
 
         private void btnTinhLuong_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
@@ -188,11 +379,17 @@ namespace QLyNSu.FORM_CHAMCONG
 
         private async Task OpenPublication()
         {
-            if(_isCalculating || cboKyCong.SelectedValue==null || !int.TryParse(cboKyCong.SelectedValue.ToString(),out int period))return;
-            try {
-                using(var publication=new FrmPayrollPublication(period)) await Functions.ChildFormWindow.ShowAsync(this,publication);
-                if(!IsDisposed)await LoadData();
-            }catch(OperationCanceledException){}catch(Exception error){Functions.FormDataLoader.ShowLoadError(this,error);}
+            if (_isCalculating) return;
+            var period = SelectedPeriod();
+            if (!period.HasValue) return;
+            try
+            {
+                using (var publication = new FrmPayrollPublication(period.Value))
+                    await Functions.ChildFormWindow.ShowAsync(this, publication);
+                if (!IsDisposed) await LoadData();
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception error) { Functions.FormDataLoader.ShowLoadError(this, error); }
         }
 
         private async Task OpenPreparation()
@@ -200,129 +397,206 @@ namespace QLyNSu.FORM_CHAMCONG
             if (_isCalculating) return;
             try
             {
-                if (!Bu.CLASS_SYSTEM.UserSession.CanView("F_CC_BANGLUONG")) return;
-                if (cboKyCong.SelectedValue == null || !int.TryParse(cboKyCong.SelectedValue.ToString(), out int period)
-                    || !Bu.CLASS_PAYROLL.PayrollReadinessService.IsValidPeriod(period)) return;
-                using (var workflow = new FrmPayrollWorkflow(period))
+                if (!UserSession.CanView("F_CC_BANGLUONG")) return;
+                var period = SelectedPeriod();
+                if (!period.HasValue) return;
+                using (var workflow = new FrmPayrollWorkflow(period.Value))
                 {
                     await Functions.ChildFormWindow.ShowAsync(this, workflow);
                     if (workflow.CalculationRequested) TinhLuong(true);
+                    else if (!IsDisposed) await LoadData();
                 }
             }
             catch (OperationCanceledException) { }
             catch (Exception error) { Functions.FormDataLoader.ShowLoadError(this, error); }
         }
 
-        private static string BuildPolicyReadinessMessage(IEnumerable<Bu.CLASS_PAYROLL.PolicyGroupInspectionResult> inspections, int period)
+        private void SetCalculatingUi(bool calculating, string initialStatus = null)
         {
-            var failures = inspections.Where(item => item.Status != Bu.CLASS_PAYROLL.PolicyGroupStatus.Ready).ToList();
-            var message = new StringBuilder($"Chưa thể tính lương cho kỳ {period}.\n\n");
-            foreach (var item in failures)
+            _isCalculating = calculating;
+            cboKyCong.Enabled = !calculating;
+            btnTinhLuong.Enabled = !calculating;
+            btnTinhLuongCong.Enabled = !calculating;
+            if (_btnPendingEmployees != null) _btnPendingEmployees.Enabled = !calculating && _currentPendingCount > 0;
+            if (_calcProgressPanel != null)
             {
-                string group = item.GroupKey == "SALARY" ? "Lương" : item.GroupKey == "INSURANCE" ? "BHXH" : item.GroupKey == "UNION" ? "Công đoàn" : "Thuế TNCN";
-                string reason;
-                switch (item.Status)
+                _calcProgressPanel.Visible = calculating;
+                if (calculating)
                 {
-                    case Bu.CLASS_PAYROLL.PolicyGroupStatus.ObjectNotFound: reason = "Không nhìn thấy bảng hoặc thiếu quyền (ORA-00942)."; break;
-                    case Bu.CLASS_PAYROLL.PolicyGroupStatus.ColumnMismatch: reason = "Cấu trúc bảng không tương thích (ORA-00904)."; break;
-                    case Bu.CLASS_PAYROLL.PolicyGroupStatus.NoPolicyRecord: reason = "Chưa đủ dữ liệu chính sách."; break;
-                    case Bu.CLASS_PAYROLL.PolicyGroupStatus.NoEffectivePolicy: reason = "Không có chính sách hiệu lực ở cuối kỳ đã chọn."; break;
-                    case Bu.CLASS_PAYROLL.PolicyGroupStatus.ConnectionFailed: reason = "Không kết nối được Oracle."; break;
-                    default: reason = "Không đọc được chính sách. Mã đối chiếu: " + item.CorrelationId; break;
+                    _calcProgressBar.Value = 0;
+                    _calcProgressLabel.Text = initialStatus ?? T("Đang chuẩn bị tính lương...");
+                    _btnCancelCalc.Enabled = true;
                 }
-                message.AppendLine($"• {group}: {reason}");
             }
-            message.AppendLine();
-            if (failures.Any(item => item.Status == Bu.CLASS_PAYROLL.PolicyGroupStatus.ObjectNotFound))
-                message.AppendLine("Kiểm tra đúng kết nối/schema và quyền SELECT trước. Chỉ chạy migration khi DBA xác nhận thiếu bảng.");
-            if (failures.Any(item => item.Status == Bu.CLASS_PAYROLL.PolicyGroupStatus.NoPolicyRecord || item.Status == Bu.CLASS_PAYROLL.PolicyGroupStatus.NoEffectivePolicy))
-                message.AppendLine("Mở Cấu hình lương để kiểm tra chính sách của kỳ đã chọn.");
-            if (failures.Any(item => item.Status == Bu.CLASS_PAYROLL.PolicyGroupStatus.ColumnMismatch))
-                message.AppendLine("Đối chiếu phiên bản cấu trúc database với mã nguồn.");
-            if (failures.Any(item => item.Status == Bu.CLASS_PAYROLL.PolicyGroupStatus.ConnectionFailed))
-                message.AppendLine("Kiểm tra kết nối và dịch vụ Oracle; migration không sửa được lỗi kết nối.");
-            return message.ToString().TrimEnd();
         }
 
-        private async void TinhLuong(bool skipPreparation = false)
+        private async void TinhLuong(bool skipPreparation = false, List<decimal> onlyEmployees = null)
         {
             if (_isCalculating) return;
-            if (!Bu.CLASS_SYSTEM.UserSession.IsLoggedIn)
+            if (!UserSession.IsLoggedIn)
             {
-                XtraMessageBox.Show("Vui lòng đăng nhập để tính lương.", "Thông báo");
+                XtraMessageBox.Show(T("Vui lòng đăng nhập để tính lương."), T("Thông báo"));
                 return;
             }
-            if (cboKyCong.SelectedValue == null || !int.TryParse(cboKyCong.SelectedValue.ToString(), out int period)
-                || period / 100 < 2000 || period / 100 > 2100 || period % 100 < 1 || period % 100 > 12)
+            var periodVal = SelectedPeriod();
+            if (!periodVal.HasValue)
             {
-                XtraMessageBox.Show("Vui lòng chọn kỳ công hợp lệ!", "Thông báo");
+                XtraMessageBox.Show(T("Vui lòng chọn kỳ công hợp lệ!"), T("Thông báo"));
                 return;
             }
-            if (!Bu.CLASS_SYSTEM.UserSession.CanEdit("F_CC_BANGLUONG"))
+            if (!UserSession.CanEdit("F_CC_BANGLUONG"))
             {
-                XtraMessageBox.Show("Cần được cấp quyền sửa Bảng lương để thực hiện tính lương.", "Phân quyền");
+                XtraMessageBox.Show(T("Cần được cấp quyền sửa Bảng lương để thực hiện tính lương."), T("Phân quyền"));
                 return;
             }
-            int actorId = (int)Bu.CLASS_SYSTEM.UserSession.CurrentUser.IDUSER;
-            DateTime policyDate = new DateTime(period / 100, period % 100, DateTime.DaysInMonth(period / 100, period % 100));
-            bool splashShown = false;
-            _isCalculating = true;
+
+            int period = periodVal.Value;
+            int actorId = (int)UserSession.CurrentUser.IDUSER;
+            bool retryFull = false;
+            List<decimal> retryEmployees = null;
+
             try
             {
-                if (!skipPreparation)
+                if (!skipPreparation && (onlyEmployees == null || onlyEmployees.Count == 0))
                 {
                     using (var workflow = new FrmPayrollWorkflow(period))
                     {
                         await Functions.ChildFormWindow.ShowAsync(this, workflow);
-                        if (!workflow.CalculationRequested) return;
+                        if (!workflow.CalculationRequested)
+                        {
+                            if (!IsDisposed) await LoadData();
+                            return;
+                        }
                     }
                 }
-                var readiness = await Functions.FormDataLoader.ReadAsync(this, () => new Bu.CLASS_PAYROLL.PayrollReadinessService().Inspect(period));
-                if (!readiness.CanCalculate)
+
+                if (onlyEmployees == null || onlyEmployees.Count == 0)
                 {
-                    XtraMessageBox.Show("Dữ liệu đầu vào chưa đủ hoặc vừa thay đổi. Mở Quy trình tính lương để xử lý các mục còn thiếu.", "Chưa đủ điều kiện tính lương", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    using (var workflow = new FrmPayrollWorkflow(period)) await Functions.ChildFormWindow.ShowAsync(this, workflow);
-                    return;
+                    var readiness = await Functions.FormDataLoader.ReadAsync(this, () => new PayrollReadinessService().Inspect(period));
+                    if (!readiness.CanCalculate)
+                    {
+                        XtraMessageBox.Show(T("Dữ liệu đầu vào cấp kỳ chưa đủ hoặc vừa thay đổi. Mở Quy trình tính lương để xử lý các mục chặn kỳ."), T("Chưa đủ điều kiện tính lương"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        using (var workflow = new FrmPayrollWorkflow(period))
+                            await Functions.ChildFormWindow.ShowAsync(this, workflow);
+                        if (!IsDisposed) await LoadData();
+                        return;
+                    }
                 }
-                SplashScreenManager.ShowForm(this, typeof(FrmWaiting), true, true, ParentFormState.Unlocked);
-                splashShown = true;
-                SplashScreenManager.Default.SetWaitFormCaption("Tính lương và phụ cấp");
+
+                _calcCts?.Dispose();
+                _calcCts = new CancellationTokenSource();
+                var token = _calcCts.Token;
+
+                bool isSupplementary = onlyEmployees != null && onlyEmployees.Count > 0;
+                SetCalculatingUi(true, isSupplementary
+                    ? T($"Đang chuẩn bị tính bổ sung cho {onlyEmployees.Count} nhân viên...")
+                    : T($"Đang chuẩn bị tính lương kỳ {PeriodText(period)}..."));
+
                 Action<int, int, string> progress = (current, total, text) =>
                 {
                     int percent = Math.Max(0, Math.Min(100, total > 0 ? current * 100 / total : current));
+                    bool writing = text != null && text.IndexOf("ghi bảng lương", StringComparison.OrdinalIgnoreCase) >= 0;
                     if (!IsDisposed && IsHandleCreated)
                     {
-                        try { BeginInvoke(new Action(() => {
-                            if (IsDisposed || !splashShown) return;
-                            try {
-                                SplashScreenManager.Default.SetWaitFormDescription($"{text} ({percent}%)");
-                                SplashScreenManager.Default.SendCommand(FrmWaiting.WaitFormCommand.SetProgress, percent);
-                            } catch (InvalidOperationException) { }
-                        })); } catch (InvalidOperationException) { }
+                        try
+                        {
+                            BeginInvoke(new Action(() =>
+                            {
+                                if (IsDisposed || !_isCalculating) return;
+                                _calcProgressBar.Value = percent;
+                                _calcProgressLabel.Text = $"{text} ({percent}%)";
+                                if (writing) _btnCancelCalc.Enabled = false;
+                            }));
+                        }
+                        catch (InvalidOperationException) { }
                     }
                 };
-                await Functions.FormDataLoader.RunAsync(this, () => new BANGLUONG().TinhLuongKyCong(period, actorId, progress));
-                SplashScreenManager.CloseForm();
-                splashShown = false;
+
+                PayrollRunResult result;
+                try
+                {
+                    result = await Functions.FormDataLoader.ReadAsync(this, () => isSupplementary
+                        ? new BANGLUONG().TinhBoSung(period, onlyEmployees, actorId, progress, token)
+                        : new BANGLUONG().TinhLuongKyCong(period, actorId, progress, token));
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    SetCalculatingUi(false);
+                    if (!IsDisposed && !Disposing)
+                    {
+                        await LoadData();
+                        XtraMessageBox.Show(this, T($"Đã hủy tính lương kỳ {PeriodText(period)}. Chưa ghi phiếu nào."), T("Đã hủy"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
+                    return;
+                }
+
+                SetCalculatingUi(false);
+                if (IsDisposed || Disposing) return;
                 await LoadData();
                 if (IsDisposed || Disposing) return;
-                XtraMessageBox.Show("Đã tính lương kỳ " + period + ". Mở Chi tiết lương để đối chiếu công, phụ cấp, bảo hiểm và thuế trước khi duyệt/chi trả. Kết quả tính chưa được coi là đã chi trả.", "Thông báo", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+                if (result.Skipped.Count > 0 || result.Warnings.Count > 0)
+                {
+                    using (var dlg = new FrmPayrollRunResult(period, result))
+                    {
+                        await Functions.ChildFormWindow.ShowAsync(this, dlg);
+                        if (dlg.RecalculateRequested)
+                        {
+                            if (dlg.RecalculateEmployees != null && dlg.RecalculateEmployees.Count > 0)
+                                retryEmployees = dlg.RecalculateEmployees;
+                            else
+                                retryFull = true;
+                        }
+                    }
+                    if (!IsDisposed) await LoadData();
+                }
+                else
+                {
+                    string doneText = isSupplementary
+                        ? T($"Đã tính bổ sung kỳ {PeriodText(period)} cho {result.SUCCESS_COUNT} nhân viên (Lần tính #{result.RUN_ID:0}).")
+                        : T($"Đã tính lương kỳ {PeriodText(period)} cho {result.SUCCESS_COUNT} nhân viên (Lần tính #{result.RUN_ID:0}). Mở Chi tiết lương để đối chiếu trước khi công bố.");
+                    XtraMessageBox.Show(this, doneText, T("Thông báo"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
             }
             catch (OperationCanceledException) { }
             catch (Exception error)
             {
-                if (splashShown) { try { SplashScreenManager.CloseForm(); } catch { } splashShown = false; }
+                SetCalculatingUi(false);
                 if (!IsDisposed && !Disposing)
                 {
-                    string text = Bu.CLASS_SYSTEM.ErrorHelper.ResolveUserFriendlyMessage(error, "tính lương", out string reference);
-                    XtraMessageBox.Show(text, "Lỗi tính lương", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    var blocked = FrmPayrollRunResult.Find(error);
+                    if (blocked != null)
+                    {
+                        using (var dlg = new FrmPayrollRunResult(period, blocked))
+                        {
+                            await Functions.ChildFormWindow.ShowAsync(this, dlg);
+                            if (dlg.RecalculateRequested) retryFull = true;
+                        }
+                        if (!IsDisposed) await LoadData();
+                    }
+                    else if (error is BusinessException biz)
+                    {
+                        XtraMessageBox.Show(this, biz.Message, T("Lỗi tính lương"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                    else
+                    {
+                        string text = ErrorHelper.ResolveUserFriendlyMessage(error, "tính lương", out string _);
+                        XtraMessageBox.Show(this, text, T("Lỗi tính lương"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
                 }
             }
             finally
             {
-                _isCalculating = false;
-                if (splashShown) { try { SplashScreenManager.CloseForm(); } catch { } }
+                if (!IsDisposed) SetCalculatingUi(false);
+                _calcCts?.Dispose();
+                _calcCts = null;
             }
+
+            if (IsDisposed || Disposing) return;
+            if (retryEmployees != null && retryEmployees.Count > 0)
+                TinhLuong(true, retryEmployees);
+            else if (retryFull)
+                TinhLuong(true);
         }
 
         private void btnIn_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
@@ -333,7 +607,7 @@ namespace QLyNSu.FORM_CHAMCONG
             }
             else
             {
-                XtraMessageBox.Show("Không có dữ liệu để in!", "Cảnh báo", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                XtraMessageBox.Show(T("Không có dữ liệu để in!"), T("Cảnh báo"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
 
@@ -344,28 +618,25 @@ namespace QLyNSu.FORM_CHAMCONG
 
         private async void cboKyCong_SelectedIndexChanged(object sender, EventArgs e)
         {
-            if (cboKyCong.SelectedValue != null && int.TryParse(cboKyCong.SelectedValue.ToString(), out int makycong))
+            if (SelectedPeriod().HasValue)
             {
                 await LoadData();
-                if (IsDisposed || Disposing) return;
             }
         }
 
         private async void btnChiTiet_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
         {
             await OpenChiTietLuong();
-            if (IsDisposed || Disposing) return;
         }
 
         private async void btnPhatSinh_ItemClick(object sender, DevExpress.XtraBars.ItemClickEventArgs e)
         {
             try
             {
-            using (var frm = new FrmPhatSinhLuong())
-            {
-                await Functions.ChildFormWindow.ShowAsync(this, frm);
-            }
-
+                using (var frm = new FrmPhatSinhLuong())
+                {
+                    await Functions.ChildFormWindow.ShowAsync(this, frm);
+                }
             }
             catch (OperationCanceledException) { return; }
             catch (Exception ex) { Functions.FormDataLoader.ShowLoadError(this, ex); }
@@ -374,26 +645,24 @@ namespace QLyNSu.FORM_CHAMCONG
         private async void gvBangLuong_DoubleClick(object sender, EventArgs e)
         {
             await OpenChiTietLuong();
-            if (IsDisposed || Disposing) return;
         }
 
         private async Task OpenChiTietLuong()
         {
             try
             {
-            var item = gvBangLuong.GetFocusedRow() as Bu.DTO.BANGLUONG_DTO;
-            if (item != null)
-            {
-                using (var frm = new FrmChiTietLuong(item))
+                var item = gvBangLuong.GetFocusedRow() as Bu.DTO.BANGLUONG_DTO;
+                if (item != null)
                 {
-                    await Functions.ChildFormWindow.ShowAsync(this, frm);
+                    using (var frm = new FrmChiTietLuong(item))
+                    {
+                        await Functions.ChildFormWindow.ShowAsync(this, frm);
+                    }
                 }
-            }
-            else
-            {
-                XtraMessageBox.Show("Vui lòng chọn một nhân viên trong bảng lương để xem chi tiết!", "Thông báo", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            }
-
+                else
+                {
+                    XtraMessageBox.Show(T("Vui lòng chọn một nhân viên trong bảng lương để xem chi tiết!"), T("Thông báo"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
             }
             catch (OperationCanceledException) { return; }
             catch (Exception ex) { Functions.FormDataLoader.ShowLoadError(this, ex); }

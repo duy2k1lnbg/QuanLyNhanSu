@@ -1464,7 +1464,14 @@ export const vi = {
     "ruleCALCULATION_REQUIRED": "Cần tính lại lương để có kết quả và phiên bản công hợp lệ. Thực hiện tại PC: Chấm công > Bảng lương > Tính lương.",
     "ruleINPUT_CHANGED": "Đầu vào công hoặc hồ sơ đã thay đổi. Công bố lại công và tính lại lương trước khi công bố phiếu.",
     "ruleINVALID_TOTALS": "Phiếu thiếu số tiền hoặc tổng thu nhập/khấu trừ không khớp thực lĩnh. Đối chiếu Chi tiết lương và tính lại.",
-    "ruleUNSUPPORTED_STATE": "Trạng thái phiếu chưa phù hợp để công bố. Kiểm tra và xử lý tại Bảng lương."
+    "ruleUNSUPPORTED_STATE": "Trạng thái phiếu chưa phù hợp để công bố. Kiểm tra và xử lý tại Bảng lương.",
+    "ruleSKIPPED_EMPLOYEES": "Còn nhân viên có hợp đồng trong kỳ nhưng chưa có phiếu lương và chưa được đánh dấu Không trả lương kỳ này. Xử lý trên Desktop: Tính bổ sung hoặc đánh dấu Không trả lương kỳ này.",
+    "skippedDesktopHint": "Xử lý trên Desktop: Tính bổ sung hoặc đánh dấu Không trả lương kỳ này.",
+    "skippedCount": "{count} nhân viên chưa có phiếu lương (hiển thị tối đa 20 người):",
+    "blockerDetailTitle": "Danh sách chi tiết ({count} nhân viên, hiển thị tối đa 20):",
+    "colEmployeeId": "Mã NV",
+    "colEmployeeName": "Họ tên",
+    "colReason": "Lý do"
 },
 
 };

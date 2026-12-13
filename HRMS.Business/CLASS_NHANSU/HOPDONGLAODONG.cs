@@ -1,3 +1,5 @@
+using Bu.CLASS_PAYROLL;
+using Bu.CLASS_SYSTEM;
 using Bu.DTO;
 using DA;
 using System;
@@ -149,10 +151,68 @@ namespace Bu
                         IDCTY = x.hd.IDCTY
                     }).ToList();
         }
+        public static void ValidateContractForSave(TB_HOPDONG candidate, IEnumerable<TB_HOPDONG> existingContracts, string employeeName = null)
+        {
+            if (candidate == null)
+                throw new BusinessException("VALIDATION_FAILED", "Thông tin hợp đồng lao động không được để trống.");
+
+            var candidateRecord = new ContractValidationRecord
+            {
+                SoHd = candidate.SOHD,
+                Manv = candidate.MANV ?? 0m,
+                HoTen = employeeName,
+                NgayBatDau = candidate.NGAYBATDAU,
+                NgayKetThuc = candidate.NGAYKETTHUC,
+                LoaiHd = candidate.LOAIHD,
+                LuongThoaThuan = candidate.LUONG_THOA_THUAN,
+                IsDeleted = candidate.DEL_DATE != null || candidate.DEL_BY != null
+            };
+
+            var existingRecords = (existingContracts ?? Enumerable.Empty<TB_HOPDONG>())
+                .Where(x => x != null)
+                .Select(x => new ContractValidationRecord
+                {
+                    SoHd = x.SOHD,
+                    Manv = x.MANV ?? 0m,
+                    HoTen = employeeName,
+                    NgayBatDau = x.NGAYBATDAU,
+                    NgayKetThuc = x.NGAYKETTHUC,
+                    LoaiHd = x.LOAIHD,
+                    LuongThoaThuan = x.LUONG_THOA_THUAN,
+                    IsDeleted = x.DEL_DATE != null || x.DEL_BY != null
+                });
+
+            PayrollValidationIssues.ValidateContractForSave(candidateRecord, existingRecords);
+        }
+
+        private void ValidateAgainstDatabase(TB_HOPDONG hd)
+        {
+            if (hd == null)
+                throw new BusinessException("VALIDATION_FAILED", "Thông tin hợp đồng lao động không được để trống.");
+
+            decimal manv = hd.MANV ?? 0m;
+            string employeeName = null;
+            List<TB_HOPDONG> existing = new List<TB_HOPDONG>();
+            if (manv > 0)
+            {
+                employeeName = db.TB_NHANVIEN.AsNoTracking()
+                    .Where(n => n.MANV == manv)
+                    .Select(n => n.HOTEN)
+                    .FirstOrDefault();
+
+                existing = db.TB_HOPDONG.AsNoTracking()
+                    .Where(x => x.MANV == manv && x.DEL_DATE == null && x.DEL_BY == null)
+                    .ToList();
+            }
+
+            ValidateContractForSave(hd, existing, employeeName);
+        }
+
         public TB_HOPDONG Add(TB_HOPDONG hd)
         {
             try
             {
+                ValidateAgainstDatabase(hd);
                 db.TB_HOPDONG.Add(hd);
                 db.SaveChanges();
                 if (hd.MANV.HasValue && hd.LUONG_THOA_THUAN.HasValue && hd.LUONG_THOA_THUAN.Value > 0)
@@ -172,6 +232,10 @@ namespace Bu
                     catch { }
                 }
                 return hd;
+            }
+            catch (BusinessException)
+            {
+                throw;
             }
             catch (DbEntityValidationException ex)
             {
@@ -193,7 +257,10 @@ namespace Bu
         {
             try
             {
+                ValidateAgainstDatabase(hd);
                 var _hd = db.TB_HOPDONG.FirstOrDefault(x => x.SOHD == hd.SOHD);
+                if (_hd == null)
+                    throw new BusinessException("CONTRACT_NOT_FOUND", $"Không tìm thấy hợp đồng '{hd.SOHD}' để cập nhật.");
                 _hd.NGAYBATDAU = hd.NGAYBATDAU;
                 _hd.NGAYKETTHUC = hd.NGAYKETTHUC;
                 _hd.MANV = hd.MANV;
@@ -228,6 +295,10 @@ namespace Bu
                 }
 
                 return hd;
+            }
+            catch (BusinessException)
+            {
+                throw;
             }
             catch (Exception ex)
             {

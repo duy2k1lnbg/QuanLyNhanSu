@@ -12,10 +12,32 @@ namespace QLyNSu.FORM_CHAMCONG
     public partial class FrmChiTietLuong : DevExpress.XtraEditors.XtraForm
     {
         private BANGLUONG_DTO _bangLuongItem;
+        private PayslipSourceSnapshot _sourceSnapshot;
+        private readonly LabelControl _lblNegativeNetWarning = new LabelControl();
 
         public FrmChiTietLuong()
         {
             InitializeComponent();
+            InitializeWarningBanner();
+        }
+
+        private void InitializeWarningBanner()
+        {
+            _lblNegativeNetWarning.Dock = DockStyle.Top;
+            _lblNegativeNetWarning.AutoSizeMode = LabelAutoSizeMode.Vertical;
+            _lblNegativeNetWarning.Padding = new Padding(16, 8, 16, 8);
+            _lblNegativeNetWarning.Appearance.BackColor = Color.FromArgb(255, 243, 205);
+            _lblNegativeNetWarning.Appearance.ForeColor = Color.FromArgb(180, 35, 24);
+            _lblNegativeNetWarning.Appearance.Font = new Font("Tahoma", 9.5F, FontStyle.Bold);
+            _lblNegativeNetWarning.Appearance.Options.UseBackColor = true;
+            _lblNegativeNetWarning.Appearance.Options.UseForeColor = true;
+            _lblNegativeNetWarning.Appearance.Options.UseFont = true;
+            _lblNegativeNetWarning.Appearance.TextOptions.WordWrap = DevExpress.Utils.WordWrap.Wrap;
+            _lblNegativeNetWarning.Visible = false;
+
+            // Đặt ngay dưới panelHeader và phía trên xtraTabControl1
+            this.Controls.Add(_lblNegativeNetWarning);
+            this.Controls.SetChildIndex(_lblNegativeNetWarning, this.Controls.IndexOf(panelHeader));
         }
 
         public FrmChiTietLuong(BANGLUONG_DTO item) : this()
@@ -26,16 +48,89 @@ namespace QLyNSu.FORM_CHAMCONG
         public void SetContext(BANGLUONG_DTO item)
         {
             _bangLuongItem = item;
+            _sourceSnapshot = null;
             DisplayData();
         }
 
-        private void FrmChiTietLuong_Load(object sender, EventArgs e)
+        private async void FrmChiTietLuong_Load(object sender, EventArgs e)
         {
             if (_bangLuongItem != null)
             {
                 DisplayData();
+                await LoadPolicyAndProfileSnapshotAsync();
+                if (IsDisposed || Disposing) return;
+                DisplayData();
             }
             Functions.TranslationManager.Translate(this);
+        }
+
+        private async Task LoadPolicyAndProfileSnapshotAsync()
+        {
+            if (_bangLuongItem == null || _bangLuongItem.IDBL <= 0) return;
+            try
+            {
+                decimal idbl = _bangLuongItem.IDBL;
+                _sourceSnapshot = await Functions.FormDataLoader.ReadAsync(this, () => QueryPolicyAndProfileSnapshot(idbl));
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[FrmChiTietLuong] LoadPolicyAndProfileSnapshotAsync failed: {ex.Message}");
+            }
+        }
+
+        private static PayslipSourceSnapshot QueryPolicyAndProfileSnapshot(decimal idbl)
+        {
+            using (var db = new DA.MyEntities())
+            {
+                const string sql = @"
+                    SELECT b.POLICY_LUONG_ID,
+                           pl.MA_CHINH_SACH AS POLICY_LUONG_CODE,
+                           b.POLICY_BHXH_ID,
+                           pb.MA_CHINH_SACH AS POLICY_BHXH_CODE,
+                           b.POLICY_CONGDOAN_ID,
+                           pc.MA_CHINH_SACH AS POLICY_CONGDOAN_CODE,
+                           b.POLICY_THUE_ID,
+                           pt.MA_CHINH_SACH AS POLICY_THUE_CODE,
+                           b.PROFILE_BH_ID,
+                           b.PROFILE_CD_ID,
+                           b.PROFILE_THUE_ID,
+                           b.SO_NGUOI_PHU_THUOC,
+                           b.VUNG_LUONG
+                    FROM TB_BANGLUONG b
+                    LEFT JOIN TB_CHINH_SACH_LUONG pl ON pl.ID = b.POLICY_LUONG_ID
+                    LEFT JOIN TB_CHINH_SACH_BHXH pb ON pb.ID = b.POLICY_BHXH_ID
+                    LEFT JOIN TB_CHINH_SACH_CONG_DOAN pc ON pc.ID = b.POLICY_CONGDOAN_ID
+                    LEFT JOIN TB_THUE_TNCN_CHINH_SACH pt ON pt.ID = b.POLICY_THUE_ID
+                    WHERE b.IDBL = :p0";
+                return db.Database.SqlQuery<PayslipSourceSnapshot>(
+                    sql,
+                    new Oracle.ManagedDataAccess.Client.OracleParameter("p0", idbl)).FirstOrDefault();
+            }
+        }
+
+        private static string FormatPolicyRef(decimal? id, string code)
+        {
+            if (!id.HasValue) return "Chưa ghi nhận (dữ liệu cũ)";
+            return string.IsNullOrWhiteSpace(code) ? $"ID #{id.Value:0}" : $"ID #{id.Value:0} ({code.Trim()})";
+        }
+
+        private static string FormatProfileRef(decimal? id)
+        {
+            return id.HasValue ? $"ID #{id.Value:0}" : "Chưa ghi nhận";
+        }
+
+        private static string FormatWageRegion(decimal? vung)
+        {
+            if (!vung.HasValue) return "Chưa ghi nhận";
+            switch ((int)vung.Value)
+            {
+                case 1: return "Vùng I (1)";
+                case 2: return "Vùng II (2)";
+                case 3: return "Vùng III (3)";
+                case 4: return "Vùng IV (4)";
+                default: return $"Vùng {vung.Value:0}";
+            }
         }
 
         private void DisplayData()
@@ -71,9 +166,22 @@ namespace QLyNSu.FORM_CHAMCONG
                               (item.KHOAN_TRU_KHAC ?? 0m);
             decimal thucLinh = item.THUC_LINH ?? 0m;
 
-            lblTongThuNhap.Text = $"Tổng thu nhập: {tongThuNhap:n0} đ";
-            lblTongKhauTru.Text = $"Tổng khấu trừ: {khauTru:n0} đ";
-            lblThucLinh.Text = $"Thực lĩnh: {thucLinh:n0} đ";
+            lblTongThuNhap.Text = Functions.TranslationManager.Translate($"Tổng thu nhập: {tongThuNhap:n0} đ");
+            lblTongKhauTru.Text = Functions.TranslationManager.Translate($"Tổng khấu trừ: {khauTru:n0} đ");
+            lblThucLinh.Text = Functions.TranslationManager.Translate($"Thực lĩnh: {thucLinh:n0} đ");
+
+            if (thucLinh < 0m)
+            {
+                lblThucLinh.Appearance.ForeColor = Color.FromArgb(192, 0, 0);
+                _lblNegativeNetWarning.Text = Functions.TranslationManager.Translate(
+                    $"Cảnh báo (W06): Thực lĩnh âm ({thucLinh:n0} đ) — Tổng thu nhập ({tongThuNhap:n0} đ) nhỏ hơn Tổng khấu trừ ({khauTru:n0} đ; tạm ứng: {item.TIEN_TAMUNG ?? 0m:n0} đ, khấu trừ khác: {item.KHOAN_TRU_KHAC ?? 0m:n0} đ). Cần đối chiếu khoản tạm ứng/khấu trừ trước khi chi trả.");
+                _lblNegativeNetWarning.Visible = true;
+            }
+            else
+            {
+                lblThucLinh.Appearance.ForeColor = Color.FromArgb(0, 102, 204);
+                _lblNegativeNetWarning.Visible = false;
+            }
 
             // 2. Tab 1: Khoản Mục Lương
             var listKhoanMuc = new List<ChiTietKhoanMucItem>();
@@ -317,6 +425,10 @@ namespace QLyNSu.FORM_CHAMCONG
             gvKhoanMuc.ExpandAllGroups();
 
             // 3. Tab 2: Căn Cứ & Nguồn Tính
+            var snap = _sourceSnapshot;
+            decimal? effectiveVung = snap?.VUNG_LUONG ?? item.VUNG_LUONG;
+            int effectiveNpt = (int)(snap?.SO_NGUOI_PHU_THUOC ?? item.SO_NGUOI_PHU_THUOC ?? 0);
+
             List<CanCuItem> listCanCu;
             if (item.IS_LEGACY == 1)
             {
@@ -379,12 +491,72 @@ namespace QLyNSu.FORM_CHAMCONG
                     },
                     new CanCuItem
                     {
-                        ThanhPhan = "Chính sách Bảo hiểm & Thuế",
-                        Nguon = "Căn cứ pháp lý BHXH & Thuế TNCN",
-                        GiaTri = $"Lương đóng BH: {item.LUONG_BHXH ?? 0:n0} đ",
-                        TrangThai = "Quy định hiện hành"
+                        ThanhPhan = "Chính sách lương (POLICY_LUONG_ID)",
+                        Nguon = "TB_CHINH_SACH_LUONG",
+                        GiaTri = FormatPolicyRef(snap?.POLICY_LUONG_ID, snap?.POLICY_LUONG_CODE),
+                        TrangThai = snap?.POLICY_LUONG_ID.HasValue == true ? "Đã ghi nhận khi tính lương" : "Chưa có mã chính sách"
+                    },
+                    new CanCuItem
+                    {
+                        ThanhPhan = "Chính sách BHXH (POLICY_BHXH_ID)",
+                        Nguon = "TB_CHINH_SACH_BHXH",
+                        GiaTri = FormatPolicyRef(snap?.POLICY_BHXH_ID, snap?.POLICY_BHXH_CODE),
+                        TrangThai = snap?.POLICY_BHXH_ID.HasValue == true ? "Đã ghi nhận khi tính lương" : "Chưa có mã chính sách"
+                    },
+                    new CanCuItem
+                    {
+                        ThanhPhan = "Chính sách Công đoàn (POLICY_CONGDOAN_ID)",
+                        Nguon = "TB_CHINH_SACH_CONG_DOAN",
+                        GiaTri = FormatPolicyRef(snap?.POLICY_CONGDOAN_ID, snap?.POLICY_CONGDOAN_CODE),
+                        TrangThai = snap?.POLICY_CONGDOAN_ID.HasValue == true ? "Đã ghi nhận khi tính lương" : "Chưa có mã chính sách"
+                    },
+                    new CanCuItem
+                    {
+                        ThanhPhan = "Chính sách Thuế TNCN (POLICY_THUE_ID)",
+                        Nguon = "TB_THUE_TNCN_CHINH_SACH",
+                        GiaTri = FormatPolicyRef(snap?.POLICY_THUE_ID, snap?.POLICY_THUE_CODE),
+                        TrangThai = snap?.POLICY_THUE_ID.HasValue == true ? "Đã ghi nhận khi tính lương" : "Chưa có mã chính sách"
+                    },
+                    new CanCuItem
+                    {
+                        ThanhPhan = "Hồ sơ Bảo hiểm đã dùng (PROFILE_BH_ID)",
+                        Nguon = "TB_NHANVIEN_BAOHIEM_THAM_GIA",
+                        GiaTri = FormatProfileRef(snap?.PROFILE_BH_ID),
+                        TrangThai = $"Vùng lương áp dụng: {FormatWageRegion(effectiveVung)}"
+                    },
+                    new CanCuItem
+                    {
+                        ThanhPhan = "Hồ sơ Công đoàn đã dùng (PROFILE_CD_ID)",
+                        Nguon = "TB_NHANVIEN_CONG_DOAN_THAM_GIA",
+                        GiaTri = FormatProfileRef(snap?.PROFILE_CD_ID),
+                        TrangThai = snap?.PROFILE_CD_ID.HasValue == true ? "Đã áp dụng khi tính lương" : "Chưa ghi nhận"
+                    },
+                    new CanCuItem
+                    {
+                        ThanhPhan = "Hồ sơ Thuế TNCN đã dùng (PROFILE_THUE_ID)",
+                        Nguon = "TB_NHANVIEN_THUE",
+                        GiaTri = FormatProfileRef(snap?.PROFILE_THUE_ID),
+                        TrangThai = $"Số người phụ thuộc áp dụng: {effectiveNpt} người"
+                    },
+                    new CanCuItem
+                    {
+                        ThanhPhan = "Vùng lương & Số người phụ thuộc",
+                        Nguon = "TB_BANGLUONG (VUNG_LUONG, SO_NGUOI_PHU_THUOC)",
+                        GiaTri = $"{FormatWageRegion(effectiveVung)} | {effectiveNpt} người phụ thuộc",
+                        TrangThai = $"Lương đóng BH: {item.LUONG_BHXH ?? 0:n0} đ"
                     }
                 };
+            }
+
+            if (thucLinh < 0m)
+            {
+                listCanCu.Insert(0, new CanCuItem
+                {
+                    ThanhPhan = "[Cảnh báo W06] Thực lĩnh âm",
+                    Nguon = "Đối chiếu Tạm ứng / Khấu trừ",
+                    GiaTri = $"{thucLinh:n0} đ (Tạm ứng: {item.TIEN_TAMUNG ?? 0m:n0} đ)",
+                    TrangThai = "Cần kiểm tra khoản tạm ứng hoặc khấu trừ khác trước khi chi trả"
+                });
             }
             gcCanCu.DataSource = listCanCu;
 
@@ -488,6 +660,7 @@ namespace QLyNSu.FORM_CHAMCONG
                     {
                         // Refresh data after adjustment from database
                         await ReloadDataFromDatabase();
+                        await LoadPolicyAndProfileSnapshotAsync();
                         if (IsDisposed || Disposing) return;
                         DisplayData();
                     }
@@ -561,6 +734,23 @@ namespace QLyNSu.FORM_CHAMCONG
             public string Nguon { get; set; }
             public string GiaTri { get; set; }
             public string TrangThai { get; set; }
+        }
+
+        private class PayslipSourceSnapshot
+        {
+            public decimal? POLICY_LUONG_ID { get; set; }
+            public string POLICY_LUONG_CODE { get; set; }
+            public decimal? POLICY_BHXH_ID { get; set; }
+            public string POLICY_BHXH_CODE { get; set; }
+            public decimal? POLICY_CONGDOAN_ID { get; set; }
+            public string POLICY_CONGDOAN_CODE { get; set; }
+            public decimal? POLICY_THUE_ID { get; set; }
+            public string POLICY_THUE_CODE { get; set; }
+            public decimal? PROFILE_BH_ID { get; set; }
+            public decimal? PROFILE_CD_ID { get; set; }
+            public decimal? PROFILE_THUE_ID { get; set; }
+            public decimal? SO_NGUOI_PHU_THUOC { get; set; }
+            public decimal? VUNG_LUONG { get; set; }
         }
 
         private class BaoHiemThueItem

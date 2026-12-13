@@ -1,0 +1,40 @@
+-- ============================================================================
+-- Verify V1_53: Kiểm tra 18 cột tùy chọn Phần 6 đã tồn tại
+-- ============================================================================
+SET SERVEROUTPUT ON SIZE UNLIMITED
+WHENEVER SQLERROR EXIT SQL.SQLCODE
+
+DECLARE
+    v_cnt    NUMBER;
+    v_passed NUMBER := 0;
+BEGIN
+    SELECT COUNT(*) INTO v_cnt FROM USER_TAB_COLUMNS
+    WHERE TABLE_NAME = 'TB_CHINH_SACH_LUONG'
+      AND COLUMN_NAME IN ('CACH_TINH_CONG_CHUAN','CAN_CU_DON_GIA_OT','CHIA_DOAN_LUONG_GIUA_THANG','DUNG_CHINH_SACH_OT_CUOI_KY','DUNG_NGAY_CONG_CHUAN_DEM','LAM_TRON_DEN_DONG','CHUYEN_AM_SANG_KY_SAU','OT_GIOI_HAN_THANG','OT_GIOI_HAN_NAM','OT_GIOI_HAN_NAM_MO_RONG','BO_TRANG_THAI_TUAN_THU_OT');
+    IF v_cnt <> 11 THEN RAISE_APPLICATION_ERROR(-20959, 'V1_53_verify FAIL: TB_CHINH_SACH_LUONG thieu cot (' || v_cnt || '/11).'); END IF;
+    v_passed := v_passed + 1;
+
+    SELECT COUNT(*) INTO v_cnt FROM USER_TAB_COLUMNS
+    WHERE TABLE_NAME = 'TB_CHINH_SACH_BHXH' AND COLUMN_NAME = 'AP_DUNG_QUY_TAC_14_NGAY';
+    IF v_cnt <> 1 THEN RAISE_APPLICATION_ERROR(-20960, 'V1_53_verify FAIL: TB_CHINH_SACH_BHXH.AP_DUNG_QUY_TAC_14_NGAY thieu.'); END IF;
+    v_passed := v_passed + 1;
+
+    SELECT COUNT(*) INTO v_cnt FROM USER_TAB_COLUMNS
+    WHERE TABLE_NAME = 'TB_THUE_TNCN_CHINH_SACH'
+      AND COLUMN_NAME IN ('CACH_MIEN_THUE_OT','THUE_SUAT_KHONG_CU_TRU','NGUONG_KHAU_TRU_10','THUE_SUAT_KHAU_TRU_10');
+    IF v_cnt <> 4 THEN RAISE_APPLICATION_ERROR(-20961, 'V1_53_verify FAIL: TB_THUE_TNCN_CHINH_SACH thieu cot (' || v_cnt || '/4).'); END IF;
+    v_passed := v_passed + 1;
+
+    SELECT COUNT(*) INTO v_cnt FROM USER_TAB_COLUMNS
+    WHERE TABLE_NAME = 'TB_NHANVIEN_THUE' AND COLUMN_NAME IN ('PHUONG_PHAP_KHAU_TRU','CAM_KET_08_NAM');
+    IF v_cnt <> 2 THEN RAISE_APPLICATION_ERROR(-20962, 'V1_53_verify FAIL: TB_NHANVIEN_THUE thieu cot (' || v_cnt || '/2).'); END IF;
+    v_passed := v_passed + 1;
+
+    SELECT COUNT(*) INTO v_cnt FROM SCHEMA_VERSION WHERE VERSION = '1.53' AND SUCCESS = 1;
+    IF v_cnt <> 1 THEN RAISE_APPLICATION_ERROR(-20963, 'V1_53_verify FAIL: SCHEMA_VERSION 1.53 chua ghi nhan.'); END IF;
+    v_passed := v_passed + 1;
+
+    DBMS_OUTPUT.PUT_LINE('V1_53_verify PASSED (' || v_passed || '/5).');
+END;
+/
+

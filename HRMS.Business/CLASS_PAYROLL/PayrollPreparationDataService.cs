@@ -86,6 +86,7 @@ namespace Bu.CLASS_PAYROLL
                     cmd.BindByName=true; cmd.Parameters.Add("t",table);
                     using(var r=cmd.ExecuteReader()) while(r.Read()) fields.Add(new PayrollDataField {Name=r.GetString(0),Type=r.GetString(1),Required=r.GetString(2)=="N",Length=Convert.ToInt32(r[3])});
                 }
+                var allColumns=new HashSet<string>(fields.Select(f=>f.Name),StringComparer.OrdinalIgnoreCase);
                 var names=s.Fields.Split(','); fields=names.Select(n=>fields.Single(f=>f.Name==n)).ToList();
                 string filter=""; var parameters=new List<OracleParameter>();
                 if(s.IsSchedule || s.IsRequest || s.IsAnomaly) {
@@ -96,8 +97,10 @@ namespace Bu.CLASS_PAYROLL
                     if(s.IsSchedule) filter+=" AND TRANG_THAI='PUBLISHED'";
                 }
                 if(employee.HasValue && names.Contains("MANV")) {filter+=(filter.Length==0?" WHERE ":" AND ")+"MANV=:employee"; parameters.Add(new OracleParameter("employee",employee.Value));}
+                bool includeDataOrigin = (s.Table=="TB_NHANVIEN_BAOHIEM_THAM_GIA" || s.Table=="TB_NHANVIEN_CONG_DOAN_THAM_GIA" || s.Table=="TB_NHANVIEN_THUE") && allColumns.Contains("DATA_ORIGIN");
+                var extraCols = (s.IsRequest ? ",TRANGTHAI" : "") + (includeDataOrigin ? ",DATA_ORIGIN" : "");
                 var rows=new DataTable();
-                using(var cmd=new OracleCommand($"SELECT {Key(s)},{s.Fields}"+(s.IsRequest?",TRANGTHAI":"")+$" FROM {s.Table}{filter} ORDER BY {Key(s)} DESC",conn)) {
+                using(var cmd=new OracleCommand($"SELECT {Key(s)},{s.Fields}{extraCols} FROM {s.Table}{filter} ORDER BY {Key(s)} DESC",conn)) {
                     cmd.BindByName=true; cmd.Parameters.AddRange(parameters.ToArray()); using(var a=new OracleDataAdapter(cmd)) a.Fill(rows);
                 }
                 return new PayrollDataPage {Section=s,Fields=fields,Rows=rows};
@@ -173,6 +176,11 @@ namespace Bu.CLASS_PAYROLL
             catch (BusinessException e) { return new PayrollPreparationSaveResult { ErrorCode=e.ErrorCode, Message=e.Message, TargetField=e.TargetField }; }
             catch (ArgumentException e) { return new PayrollPreparationSaveResult { ErrorCode="INVALID_INPUT", Message=e.Message.Split(new[]{Environment.NewLine},StringSplitOptions.None)[0], TargetField=e.ParamName }; }
             catch (UnauthorizedAccessException e) { return new PayrollPreparationSaveResult { ErrorCode="PERMISSION_DENIED", Message=e.Message }; }
+            catch (Exception e) {
+                string lockMsg = PayrollValidationIssues.TryFormatOraclePolicyLockError(e, Sections.FirstOrDefault(x => x.Table == table)?.Title);
+                if (lockMsg != null) return new PayrollPreparationSaveResult { ErrorCode = PayrollValidationIssues.POLICY_LOCKED_BY_PAYROLL, Message = lockMsg, TargetField = "NGAY_HET_HIEU_LUC" };
+                throw;
+            }
         }
         private int[] SaveCore(string table,IDictionary<string,object> values,IDictionary<string,object> original,int period,string reason,bool validateOnly)
         {
@@ -197,6 +205,7 @@ namespace Bu.CLASS_PAYROLL
                     recalculate = ProtectHistory(db,s,id.Value,values,original);
                 }
                 if(s.StartField!=null && Convert.ToString(values["TRANG_THAI"])=="ACTIVE") CheckOverlap(db,s,values,id);
+                ValidatePolicyCompleteness(db,s,values,id);
                 var data=new Dictionary<string,object>(values);
                 if(s.IsSchedule) {
                     if(original!=null && (!Same(original["MANV"],data["MANV"]) || !Same(original["NGAY"],data["NGAY"]))) throw new ArgumentException("Không đổi nhân viên/ngày của lịch cũ; thêm lịch mới cho ngày khác.");
@@ -280,7 +289,13 @@ namespace Bu.CLASS_PAYROLL
                     var metadata=PayrollPreparationSql.Query<decimal>(db,"SELECT COUNT(*) FROM ALL_TAB_COLUMNS WHERE OWNER=SYS_CONTEXT('USERENV','CURRENT_SCHEMA') AND TABLE_NAME=:t AND COLUMN_NAME IN ('DATA_ORIGIN','SOURCE_NOTE')",new OracleParameter("t",table)).Single();
                     if(metadata==2) {data["DATA_ORIGIN"]=original==null ? "MANUAL" : ReadRow(conn,s,id.Value,false)["DATA_ORIGIN"]; data["SOURCE_NOTE"]="Desktop #"+UserSession.CurrentUser.IDUSER+": "+reason.Substring(0,Math.Min(reason.Length,200));}
                 }
-                Write(conn,s,data,id);
+                try {
+                    Write(conn,s,data,id);
+                } catch (Exception writeEx) {
+                    string lockMsg = PayrollValidationIssues.TryFormatOraclePolicyLockError(writeEx, s.Title);
+                    if (lockMsg != null) throw new BusinessException(PayrollValidationIssues.POLICY_LOCKED_BY_PAYROLL, lockMsg, s.EndField, writeEx);
+                    throw;
+                }
                 if(recalculate.Length>0) {
                     // Only open, unapproved snapshots passed the history guard. Preserve all salary amounts;
                     // mark their inputs stale in the same transaction as the source-profile edit.
@@ -349,14 +364,277 @@ namespace Bu.CLASS_PAYROLL
             var rows=PayrollPreparationSql.Query<decimal>(db,"SELECT NVL(KHOA,0) FROM TB_KYCONG WHERE MAKYCONG=:p0 FOR UPDATE",new OracleParameter("p0",period)).ToList();
             if(rows.Count!=1 || rows[0]!=0) throw new BusinessException("PAYROLL_PREPARATION_BLOCKED", "Kỳ công không tồn tại hoặc đã khóa.");
         }
+        private static string PolicyTypeFromTable(string table)
+        {
+            switch (table)
+            {
+                case "TB_CHINH_SACH_LUONG": return "SALARY";
+                case "TB_CHINH_SACH_BHXH": return "INSURANCE";
+                case "TB_CHINH_SACH_CONG_DOAN": return "UNION";
+                case "TB_THUE_TNCN_CHINH_SACH": return "TAX";
+                default: return null;
+            }
+        }
+
+        private sealed class PolicyRangeRow
+        {
+            public decimal ID { get; set; }
+            public string MA_CHINH_SACH { get; set; }
+            public string TEN_CHINH_SACH { get; set; }
+            public DateTime NGAY_HIEU_LUC { get; set; }
+            public DateTime? NGAY_HET_HIEU_LUC { get; set; }
+            public string TRANG_THAI { get; set; }
+        }
+
+        private sealed class BhxhRegionDbRow
+        {
+            public decimal ID { get; set; }
+            public decimal POLICY_BHXH_ID { get; set; }
+            public int VUNG_LUONG { get; set; }
+            public decimal LUONG_TOI_THIEU_THANG { get; set; }
+        }
+
+        private sealed class TaxBracketDbRow
+        {
+            public decimal ID { get; set; }
+            public decimal POLICY_THUE_ID { get; set; }
+            public string PERIOD_TYPE { get; set; }
+            public int BAC_THUE { get; set; }
+            public decimal CAN_DUOI { get; set; }
+            public decimal? CAN_TREN { get; set; }
+            public decimal THUE_SUAT { get; set; }
+        }
+
+        private sealed class ParentPolicyMeta
+        {
+            public decimal ID { get; set; }
+            public string MA_CHINH_SACH { get; set; }
+            public string TRANG_THAI { get; set; }
+        }
+
         private static void CheckOverlap(MyEntities db,PayrollDataSection s,IDictionary<string,object> data,decimal? id)
         {
+            string policyType = PolicyTypeFromTable(s.Table);
+            if (policyType != null)
+            {
+                var existing = PayrollPreparationSql.Query<PolicyRangeRow>(
+                    db,
+                    $"SELECT ID, MA_CHINH_SACH, TEN_CHINH_SACH, NGAY_HIEU_LUC, NGAY_HET_HIEU_LUC, TRANG_THAI FROM {s.Table} WHERE TRANG_THAI='ACTIVE'")
+                    .Select(r => new PolicyRangeRecord
+                    {
+                        Id = r.ID,
+                        Code = r.MA_CHINH_SACH,
+                        Name = r.TEN_CHINH_SACH,
+                        StartDate = r.NGAY_HIEU_LUC,
+                        EndDate = r.NGAY_HET_HIEU_LUC,
+                        Status = r.TRANG_THAI
+                    }).ToList();
+
+                var candidate = new PolicyRangeRecord
+                {
+                    Id = id ?? -1m,
+                    Code = data.ContainsKey("MA_CHINH_SACH") && data["MA_CHINH_SACH"] != DBNull.Value ? Convert.ToString(data["MA_CHINH_SACH"]) : "",
+                    Name = data.ContainsKey("TEN_CHINH_SACH") && data["TEN_CHINH_SACH"] != DBNull.Value ? Convert.ToString(data["TEN_CHINH_SACH"]) : "",
+                    StartDate = Convert.ToDateTime(data[s.StartField]),
+                    EndDate = data[s.EndField] == null || data[s.EndField] == DBNull.Value ? (DateTime?)null : Convert.ToDateTime(data[s.EndField]),
+                    Status = Convert.ToString(data["TRANG_THAI"])
+                };
+
+                PayrollValidationIssues.ValidatePolicyDateOverlap(policyType, candidate, existing);
+                return;
+            }
+
             var args=new List<OracleParameter>{new OracleParameter("a",data[s.StartField]),new OracleParameter("b",data[s.EndField]==DBNull.Value?(object)new DateTime(9999,12,31):data[s.EndField]),new OracleParameter("id",id??-1)};
             string extra="";
             if(data.ContainsKey("MANV")) {extra=" AND MANV=:m";args.Add(new OracleParameter("m",data["MANV"]));}
             if(data.ContainsKey("TAX_YEAR")) {extra=" AND TAX_YEAR=:y";args.Add(new OracleParameter("y",data["TAX_YEAR"]));}
             var count=PayrollPreparationSql.Query<decimal>(db,$"SELECT COUNT(*) FROM {s.Table} WHERE ID<>:id AND TRANG_THAI='ACTIVE' AND {s.StartField}<=:b AND NVL({s.EndField},DATE '9999-12-31')>=:a{extra}",args.ToArray()).Single();
             if(count>0) throw new BusinessException("PAYROLL_PREPARATION_BLOCKED", "Khoảng hiệu lực chồng lấn với bản đang hoạt động. Kết thúc phiên bản trước rồi thêm bản mới.");
+        }
+
+        private static void ValidatePolicyCompleteness(MyEntities db, PayrollDataSection s, IDictionary<string, object> data, decimal? id)
+        {
+            if (s.Table == "TB_CHINH_SACH_BHXH" && string.Equals(Convert.ToString(data["TRANG_THAI"]), "ACTIVE", StringComparison.OrdinalIgnoreCase))
+            {
+                string code = data.ContainsKey("MA_CHINH_SACH") && data["MA_CHINH_SACH"] != DBNull.Value ? Convert.ToString(data["MA_CHINH_SACH"]) : "";
+                var regions = id.HasValue
+                    ? PayrollPreparationSql.Query<BhxhRegionDbRow>(
+                        db,
+                        "SELECT ID, POLICY_BHXH_ID, VUNG_LUONG, LUONG_TOI_THIEU_THANG FROM TB_CHINH_SACH_BHXH_VUNG WHERE POLICY_BHXH_ID=:pid",
+                        new OracleParameter("pid", id.Value))
+                        .Select(r => new BhxhRegionRecord { PolicyId = r.POLICY_BHXH_ID, VungLuong = r.VUNG_LUONG, LuongToiThieuThang = r.LUONG_TOI_THIEU_THANG })
+                        .ToList()
+                    : new List<BhxhRegionRecord>();
+
+                PayrollValidationIssues.ValidateBhxhRegionsComplete(id ?? 0m, code, regions);
+                return;
+            }
+
+            if (s.Table == "TB_CHINH_SACH_BHXH_VUNG")
+            {
+                decimal policyId = Convert.ToDecimal(data["POLICY_BHXH_ID"]);
+                int vung = Convert.ToInt32(data["VUNG_LUONG"]);
+                decimal luongThang = Convert.ToDecimal(data["LUONG_TOI_THIEU_THANG"]);
+                var parent = PayrollPreparationSql.Query<ParentPolicyMeta>(
+                    db,
+                    "SELECT ID, MA_CHINH_SACH, TRANG_THAI FROM TB_CHINH_SACH_BHXH WHERE ID=:pid",
+                    new OracleParameter("pid", policyId)).FirstOrDefault();
+                string parentCode = parent?.MA_CHINH_SACH ?? "";
+
+                var existingRows = PayrollPreparationSql.Query<BhxhRegionDbRow>(
+                    db,
+                    "SELECT ID, POLICY_BHXH_ID, VUNG_LUONG, LUONG_TOI_THIEU_THANG FROM TB_CHINH_SACH_BHXH_VUNG WHERE POLICY_BHXH_ID=:pid",
+                    new OracleParameter("pid", policyId));
+
+                var others = existingRows.Where(r => !id.HasValue || r.ID != id.Value).ToList();
+                if (others.Any(r => r.VUNG_LUONG == vung))
+                {
+                    var dupList = others.Select(r => new BhxhRegionRecord { PolicyId = r.POLICY_BHXH_ID, VungLuong = r.VUNG_LUONG, LuongToiThieuThang = r.LUONG_TOI_THIEU_THANG }).ToList();
+                    dupList.Add(new BhxhRegionRecord { PolicyId = policyId, VungLuong = vung, LuongToiThieuThang = luongThang });
+                    PayrollValidationIssues.ValidateBhxhRegionsComplete(policyId, parentCode, dupList);
+                }
+
+                if (parent != null && string.Equals(parent.TRANG_THAI, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+                {
+                    var merged = others.Select(r => new BhxhRegionRecord { PolicyId = r.POLICY_BHXH_ID, VungLuong = r.VUNG_LUONG, LuongToiThieuThang = r.LUONG_TOI_THIEU_THANG }).ToList();
+                    merged.Add(new BhxhRegionRecord { PolicyId = policyId, VungLuong = vung, LuongToiThieuThang = luongThang });
+                    PayrollValidationIssues.ValidateBhxhRegionsComplete(policyId, parentCode, merged);
+                }
+                return;
+            }
+
+            if (s.Table == "TB_THUE_TNCN_CHINH_SACH" && string.Equals(Convert.ToString(data["TRANG_THAI"]), "ACTIVE", StringComparison.OrdinalIgnoreCase))
+            {
+                string code = data.ContainsKey("MA_CHINH_SACH") && data["MA_CHINH_SACH"] != DBNull.Value ? Convert.ToString(data["MA_CHINH_SACH"]) : "";
+                var brackets = id.HasValue
+                    ? PayrollPreparationSql.Query<TaxBracketDbRow>(
+                        db,
+                        "SELECT ID, POLICY_THUE_ID, PERIOD_TYPE, BAC_THUE, CAN_DUOI, CAN_TREN, THUE_SUAT FROM TB_THUE_TNCN_BAC WHERE POLICY_THUE_ID=:pid AND PERIOD_TYPE='MONTH' ORDER BY BAC_THUE",
+                        new OracleParameter("pid", id.Value))
+                        .Select(b => new TaxBracketValidationRecord { Id = b.ID, PolicyId = b.POLICY_THUE_ID, PeriodType = b.PERIOD_TYPE, BacThue = b.BAC_THUE, CanDuoi = b.CAN_DUOI, CanTren = b.CAN_TREN, ThueSuat = b.THUE_SUAT })
+                        .ToList()
+                    : new List<TaxBracketValidationRecord>();
+
+                PayrollValidationIssues.ValidateMonthlyTaxBrackets(id ?? 0m, code, brackets);
+                return;
+            }
+
+            if (s.Table == "TB_THUE_TNCN_BAC" && string.Equals(Convert.ToString(data["PERIOD_TYPE"]), "MONTH", StringComparison.OrdinalIgnoreCase))
+            {
+                decimal policyId = Convert.ToDecimal(data["POLICY_THUE_ID"]);
+                var parent = PayrollPreparationSql.Query<ParentPolicyMeta>(
+                    db,
+                    "SELECT ID, MA_CHINH_SACH, TRANG_THAI FROM TB_THUE_TNCN_CHINH_SACH WHERE ID=:pid",
+                    new OracleParameter("pid", policyId)).FirstOrDefault();
+                string parentCode = parent?.MA_CHINH_SACH ?? "";
+
+                var existing = PayrollPreparationSql.Query<TaxBracketDbRow>(
+                    db,
+                    "SELECT ID, POLICY_THUE_ID, PERIOD_TYPE, BAC_THUE, CAN_DUOI, CAN_TREN, THUE_SUAT FROM TB_THUE_TNCN_BAC WHERE POLICY_THUE_ID=:pid AND PERIOD_TYPE='MONTH' ORDER BY BAC_THUE",
+                    new OracleParameter("pid", policyId))
+                    .Select(b => new TaxBracketValidationRecord { Id = b.ID, PolicyId = b.POLICY_THUE_ID, PeriodType = b.PERIOD_TYPE, BacThue = b.BAC_THUE, CanDuoi = b.CAN_DUOI, CanTren = b.CAN_TREN, ThueSuat = b.THUE_SUAT })
+                    .ToList();
+
+                var candidate = new TaxBracketValidationRecord
+                {
+                    Id = id,
+                    PolicyId = policyId,
+                    PeriodType = "MONTH",
+                    BacThue = Convert.ToInt32(data["BAC_THUE"]),
+                    CanDuoi = Convert.ToDecimal(data["CAN_DUOI"]),
+                    CanTren = data["CAN_TREN"] == null || data["CAN_TREN"] == DBNull.Value ? (decimal?)null : Convert.ToDecimal(data["CAN_TREN"]),
+                    ThueSuat = Convert.ToDecimal(data["THUE_SUAT"])
+                };
+
+                PayrollValidationIssues.ValidateSingleMonthlyTaxBracketAgainstExisting(policyId, parentCode, candidate, existing);
+
+                if (parent != null && string.Equals(parent.TRANG_THAI, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+                {
+                    var merged = existing.Where(b => !id.HasValue || b.Id != id.Value).ToList();
+                    merged.Add(candidate);
+                    PayrollValidationIssues.ValidateMonthlyTaxBrackets(policyId, parentCode, merged);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Kiểm tra toàn bộ tính toàn vẹn chính sách đang ACTIVE trong CSDL (trùng khoảng ngày, đủ 4 vùng BHXH, đủ 5 bậc thuế tháng liên tục).
+        /// </summary>
+        public List<PayrollIssue> InspectPolicyIntegrity()
+        {
+            var issues = new List<PayrollIssue>();
+            using (var db = new MyEntities())
+            {
+                var tables = new[]
+                {
+                    Tuple.Create("TB_CHINH_SACH_LUONG", "SALARY"),
+                    Tuple.Create("TB_CHINH_SACH_BHXH", "INSURANCE"),
+                    Tuple.Create("TB_CHINH_SACH_CONG_DOAN", "UNION"),
+                    Tuple.Create("TB_THUE_TNCN_CHINH_SACH", "TAX")
+                };
+
+                foreach (var t in tables)
+                {
+                    var rows = PayrollPreparationSql.Query<PolicyRangeRow>(
+                        db,
+                        $"SELECT ID, MA_CHINH_SACH, TEN_CHINH_SACH, NGAY_HIEU_LUC, NGAY_HET_HIEU_LUC, TRANG_THAI FROM {t.Item1} WHERE TRANG_THAI='ACTIVE' ORDER BY NGAY_HIEU_LUC, ID")
+                        .Select(r => new PolicyRangeRecord
+                        {
+                            Id = r.ID,
+                            Code = r.MA_CHINH_SACH,
+                            Name = r.TEN_CHINH_SACH,
+                            StartDate = r.NGAY_HIEU_LUC,
+                            EndDate = r.NGAY_HET_HIEU_LUC,
+                            Status = r.TRANG_THAI
+                        }).ToList();
+
+                    var seenPairs = new HashSet<string>();
+                    foreach (var p in rows)
+                    {
+                        try
+                        {
+                            PayrollValidationIssues.ValidatePolicyDateOverlap(t.Item2, p, rows);
+                        }
+                        catch (PayrollIssueException ex)
+                        {
+                            decimal conflictId = ex.Issue.Args.TryGetValue("CONFLICT_POLICY_ID", out var cid) ? Convert.ToDecimal(cid) : 0m;
+                            string pairKey = $"{t.Item1}:{Math.Min(p.Id, conflictId):0}:{Math.Max(p.Id, conflictId):0}";
+                            if (seenPairs.Add(pairKey)) issues.Add(ex.Issue);
+                        }
+                    }
+
+                    if (t.Item1 == "TB_CHINH_SACH_BHXH")
+                    {
+                        foreach (var p in rows)
+                        {
+                            var regions = PayrollPreparationSql.Query<BhxhRegionDbRow>(
+                                db,
+                                "SELECT ID, POLICY_BHXH_ID, VUNG_LUONG, LUONG_TOI_THIEU_THANG FROM TB_CHINH_SACH_BHXH_VUNG WHERE POLICY_BHXH_ID=:pid",
+                                new OracleParameter("pid", p.Id))
+                                .Select(r => new BhxhRegionRecord { PolicyId = r.POLICY_BHXH_ID, VungLuong = r.VUNG_LUONG, LuongToiThieuThang = r.LUONG_TOI_THIEU_THANG })
+                                .ToList();
+                            try { PayrollValidationIssues.ValidateBhxhRegionsComplete(p.Id, p.Code, regions); }
+                            catch (PayrollIssueException ex) { issues.Add(ex.Issue); }
+                        }
+                    }
+
+                    if (t.Item1 == "TB_THUE_TNCN_CHINH_SACH")
+                    {
+                        foreach (var p in rows)
+                        {
+                            var brackets = PayrollPreparationSql.Query<TaxBracketDbRow>(
+                                db,
+                                "SELECT ID, POLICY_THUE_ID, PERIOD_TYPE, BAC_THUE, CAN_DUOI, CAN_TREN, THUE_SUAT FROM TB_THUE_TNCN_BAC WHERE POLICY_THUE_ID=:pid AND PERIOD_TYPE='MONTH' ORDER BY BAC_THUE",
+                                new OracleParameter("pid", p.Id))
+                                .Select(b => new TaxBracketValidationRecord { Id = b.ID, PolicyId = b.POLICY_THUE_ID, PeriodType = b.PERIOD_TYPE, BacThue = b.BAC_THUE, CanDuoi = b.CAN_DUOI, CanTren = b.CAN_TREN, ThueSuat = b.THUE_SUAT })
+                                .ToList();
+                            try { PayrollValidationIssues.ValidateMonthlyTaxBrackets(p.Id, p.Code, brackets); }
+                            catch (PayrollIssueException ex) { issues.Add(ex.Issue); }
+                        }
+                    }
+                }
+            }
+            return issues;
         }
         public static bool IsReusableEmployeeProfile(PayrollDataSection section) => new[] {
             "TB_NHANVIEN_BAOHIEM_THAM_GIA", "TB_NHANVIEN_CONG_DOAN_THAM_GIA", "TB_NHANVIEN_THUE"
@@ -392,11 +670,14 @@ namespace Bu.CLASS_PAYROLL
                 bool changed=values.Any(p=>!Same(p.Value,original[p.Key]));
                 return changed ? usages.Select(u=>(int)u.MAKYCONG).Distinct().OrderBy(p=>p).ToArray() : new int[0];
             }
-            if(s.EndField==null || values.Any(p=>p.Key!=s.EndField && !Same(p.Value,original[p.Key])))
-                throw new BusinessException("PAYROLL_PREPARATION_BLOCKED", "Hồ sơ/chính sách đã có kết quả lương cần bảo vệ. Chỉ kết thúc hiệu lực sau kỳ đã dùng, rồi thêm phiên bản mới; không phải nhập lại hồ sơ mỗi tháng.");
             var latest=(int)usages.Max(u=>u.MAKYCONG); var end=new DateTime(latest/100,latest%100,DateTime.DaysInMonth(latest/100,latest%100));
+            if(s.EndField==null || values.Any(p=>p.Key!=s.EndField && !Same(p.Value,original[p.Key])))
+                throw new BusinessException(PayrollValidationIssues.POLICY_LOCKED_BY_PAYROLL,
+                    $"{s.Title} (ID {refId:0}) đã được dùng để tính lương (muộn nhất kỳ {latest % 100:00}/{latest / 100}) nên không được sửa nội dung hoặc xóa. " +
+                    $"Hướng dẫn: tạo chính sách mới, và kết thúc bản cũ (chỉ đặt {s.EndField ?? "NGAY_HET_HIEU_LUC"} từ {end:dd/MM/yyyy} trở đi).");
             if(values[s.EndField]!=DBNull.Value && Convert.ToDateTime(values[s.EndField])<end)
-                throw new BusinessException("PAYROLL_PREPARATION_BLOCKED", "Ngày kết thúc không được làm mất hiệu lực của kỳ đã tính lương.",s.EndField);
+                throw new BusinessException(PayrollValidationIssues.POLICY_LOCKED_BY_PAYROLL,
+                    $"Ngày kết thúc của {s.Title} (ID {refId:0}) phải từ {end:dd/MM/yyyy} trở đi (không được cắt vào kỳ lương {latest % 100:00}/{latest / 100} đã tính).",s.EndField);
             return new int[0];
         }
         private static void Audit(MyEntities db,string table,string id,string action,string reason)

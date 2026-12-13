@@ -1,5 +1,7 @@
 using Bu;
 using Bu.CLASS_CHAMCONG;
+using Bu.CLASS_PAYROLL;
+using Bu.CLASS_SYSTEM;
 using Bu.DTO;
 using DA;
 using DevExpress.XtraEditors;
@@ -31,6 +33,8 @@ namespace QLyNSu
         private PHUCAP _phucap;
         private Bu.CLASS_NHANSU.LOAIHOPDONG _loaiHopDong;
         public List<HOPDONG_DTO> _lstHD;
+        public decimal? InitialManv { get; set; }
+        public string InitialSoHd { get; set; }
         private bool _them;
         private string _SOHD;
 
@@ -140,10 +144,47 @@ namespace QLyNSu
                 cbLoaiHD.DataSource = taskLhd.Result;
                 cbLoaiHD.DisplayMember = "TENLOAIHD";
                 cbLoaiHD.ValueMember = "LOAIHD";
+
+                await ApplyInitialFilterAndSelectionAsync();
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Lỗi tải dữ liệu: " + ex.Message, "Lỗi", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                XtraMessageBox.Show(this, Functions.TranslationManager.Translate("Lỗi tải dữ liệu: ") + ex.Message, Functions.TranslationManager.Translate("Lỗi"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private async Task ApplyInitialFilterAndSelectionAsync()
+        {
+            if (InitialManv.HasValue && InitialManv.Value > 0)
+            {
+                gvDsHDLD.ActiveFilterString = $"[MANV] = {InitialManv.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+                searchMANV.EditValue = InitialManv.Value;
+            }
+
+            if (!string.IsNullOrWhiteSpace(InitialSoHd))
+            {
+                int handle = gvDsHDLD.LocateByValue("SOHD", InitialSoHd.Trim());
+                if (handle < 0 && !string.IsNullOrEmpty(gvDsHDLD.ActiveFilterString))
+                {
+                    gvDsHDLD.ActiveFilterString = string.Empty;
+                    handle = gvDsHDLD.LocateByValue("SOHD", InitialSoHd.Trim());
+                }
+                if (handle >= 0)
+                {
+                    gvDsHDLD.FocusedRowHandle = handle;
+                    await LoadContractIntoEditorAsync(InitialSoHd.Trim());
+                    return;
+                }
+            }
+
+            if (InitialManv.HasValue && InitialManv.Value > 0 && gvDsHDLD.RowCount > 0)
+            {
+                gvDsHDLD.FocusedRowHandle = 0;
+                var rowVal = gvDsHDLD.GetFocusedRowCellValue("SOHD");
+                if (rowVal != null && !string.IsNullOrWhiteSpace(rowVal.ToString()))
+                {
+                    await LoadContractIntoEditorAsync(rowVal.ToString());
+                }
             }
         }
 
@@ -239,6 +280,10 @@ namespace QLyNSu
             _them = true;
             showHide(false);
             _reset();
+            if (InitialManv.HasValue && InitialManv.Value > 0)
+            {
+                searchMANV.EditValue = InitialManv.Value;
+            }
             splitContainer1.Panel1Collapsed = false;
         }
 
@@ -313,19 +358,37 @@ namespace QLyNSu
                 if (!Functions.FormSecurity.AssertPermission("F_NV_HOPDONG", permAction)) return;
                 if (string.IsNullOrWhiteSpace(cbThoiHan.Text))
                 {
-                    MessageBox.Show("Vui lòng chọn thời hạn hợp đồng.", "Cảnh báo", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    ShowFieldValidationDialog(
+                        Functions.TranslationManager.Translate("Chưa chọn thời hạn hợp đồng. Chọn Thời hạn hợp đồng trước khi lưu."),
+                        cbThoiHan);
                     return;
                 }
 
-                if (cbLoaiHD.SelectedValue == null)
+                if (searchMANV.EditValue == null || !int.TryParse(searchMANV.EditValue.ToString(), out int manv) || manv <= 0)
                 {
-                    MessageBox.Show("Vui lòng chọn loại hợp đồng.", "Cảnh báo", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    ShowFieldValidationDialog(
+                        Functions.TranslationManager.Translate("Chưa chọn nhân viên hợp lệ cho hợp đồng. Chọn Nhân viên trước khi lưu."),
+                        searchMANV);
                     return;
                 }
 
-                if (searchMANV.EditValue == null || !int.TryParse(searchMANV.EditValue.ToString(), out int manv))
+                string employeeName = searchMANV.Text;
+                string previewSoHd = _them ? "(hợp đồng mới)" : (_SOHD ?? "");
+
+                if (cbLoaiHD.SelectedValue == null || !decimal.TryParse(cbLoaiHD.SelectedValue.ToString(), out decimal loaiHd) || loaiHd <= 0)
                 {
-                    MessageBox.Show("Vui lòng chọn nhân viên hợp lệ.", "Cảnh báo", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    ShowFieldValidationDialog(
+                        Functions.TranslationManager.Translate($"Hợp đồng {previewSoHd} của NV {manv} - {employeeName} chưa chọn Loại hợp đồng (bắt buộc để xác định BHXH và thuế TNCN)."),
+                        cbLoaiHD);
+                    return;
+                }
+
+                decimal luongThoaThuan = Convert.ToDecimal(spLuongThoaThuan.EditValue ?? 0);
+                if (luongThoaThuan <= 0)
+                {
+                    ShowFieldValidationDialog(
+                        Functions.TranslationManager.Translate($"Hợp đồng {previewSoHd} của NV {manv} - {employeeName} đang có Lương thỏa thuận = {luongThoaThuan:N0} đ (bắt buộc > 0). Nhập mức lương thỏa thuận > 0 trước khi lưu."),
+                        spLuongThoaThuan);
                     return;
                 }
 
@@ -333,15 +396,19 @@ namespace QLyNSu
 
                 if (!isVoThoiHan)
                 {
-                    if (dtNgayBatDau.Value > dtNgayKetThuc.Value)
+                    if (dtNgayBatDau.Value.Date > dtNgayKetThuc.Value.Date)
                     {
-                        MessageBox.Show("Ngày bắt đầu không thể lớn hơn ngày kết thúc.", "Cảnh báo", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        ShowFieldValidationDialog(
+                            Functions.TranslationManager.Translate($"Hợp đồng {previewSoHd} của NV {manv} - {employeeName} có Ngày bắt đầu ({dtNgayBatDau.Value:dd/MM/yyyy}) lớn hơn Ngày kết thúc ({dtNgayKetThuc.Value:dd/MM/yyyy}). Sửa lại khoảng ngày hợp đồng."),
+                            dtNgayKetThuc);
                         return;
                     }
 
-                    if (dtNgayKy.Value < dtNgayBatDau.Value || dtNgayKy.Value > dtNgayKetThuc.Value)
+                    if (dtNgayKy.Value.Date < dtNgayBatDau.Value.Date || dtNgayKy.Value.Date > dtNgayKetThuc.Value.Date)
                     {
-                        MessageBox.Show("Ngày ký phải nằm trong khoảng thời gian hợp đồng.", "Cảnh báo", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        ShowFieldValidationDialog(
+                            Functions.TranslationManager.Translate($"Ngày ký ({dtNgayKy.Value:dd/MM/yyyy}) của hợp đồng {previewSoHd} (NV {manv} - {employeeName}) phải nằm trong khoảng {dtNgayBatDau.Value:dd/MM/yyyy} – {dtNgayKetThuc.Value:dd/MM/yyyy}."),
+                            dtNgayKy);
                         return;
                     }
                 }
@@ -352,9 +419,7 @@ namespace QLyNSu
                 DateTime? ngayKetThuc = isVoThoiHan ? (DateTime?)null : dtNgayKetThuc.Value;
                 DateTime ngayKy = dtNgayKy.Value;
                 string thoiHan = cbThoiHan.Text;
-                decimal loaiHd = Convert.ToDecimal(cbLoaiHD.SelectedValue);
                 decimal heSoLuong = Convert.ToDecimal(spHeSoLuong.EditValue ?? 1);
-                decimal luongThoaThuan = Convert.ToDecimal(spLuongThoaThuan.EditValue ?? 0);
                 int lanKy = Convert.ToInt32(spLanKy.EditValue ?? 1);
                 string rawNoiDung = txtNoiDung.Text ?? string.Empty;
                 string noiDung = rawNoiDung.Length > 4000 ? rawNoiDung.Substring(0, 4000) : rawNoiDung;
@@ -428,17 +493,160 @@ namespace QLyNSu
                     _phucap.SavePhuCapHopDong(manv, allowances, 1, ngayBatDau, ngayKetThuc);
                 });
 
-                MessageBox.Show("Lưu hợp đồng và 13 loại phụ cấp thành công!", "Thông báo", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                XtraMessageBox.Show(this, Functions.TranslationManager.Translate("Lưu hợp đồng và 13 loại phụ cấp thành công!"), Functions.TranslationManager.Translate("Thông báo"), MessageBoxButtons.OK, MessageBoxIcon.Information);
 
                 await LoadDataAsync();
                 _them = false;
                 showHide(true);
                 splitContainer1.Panel1Collapsed = true;
             }
+            catch (PayrollIssueException issueEx)
+            {
+                await HandleContractIssueAsync(issueEx.Issue);
+            }
+            catch (BusinessException be)
+            {
+                ShowFieldValidationDialog(Functions.TranslationManager.Translate(be.Message), null);
+            }
             catch (Exception ex)
             {
-                MessageBox.Show("Lỗi khi lưu dữ liệu: " + ex.Message, "Lỗi", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                string msg = ErrorHelper.ResolveUserFriendlyMessage(ex, "lưu hợp đồng lao động");
+                XtraMessageBox.Show(this, Functions.TranslationManager.Translate(msg), Functions.TranslationManager.Translate("Lỗi"), MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
+        }
+
+        private void ShowFieldValidationDialog(string message, Control focusTarget)
+        {
+            using (var dlg = new XtraForm())
+            {
+                dlg.Text = Functions.TranslationManager.Translate("Không thể lưu hợp đồng");
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.MaximizeBox = false;
+                dlg.MinimizeBox = false;
+                dlg.Size = new Size(560, 210);
+                dlg.Padding = new Padding(16);
+
+                var lbl = new LabelControl
+                {
+                    Dock = DockStyle.Fill,
+                    AutoSizeMode = LabelAutoSizeMode.None,
+                    Text = message
+                };
+                lbl.Appearance.TextOptions.WordWrap = DevExpress.Utils.WordWrap.Wrap;
+
+                var footer = new FlowLayoutPanel
+                {
+                    Dock = DockStyle.Bottom,
+                    Height = 44,
+                    FlowDirection = FlowDirection.RightToLeft,
+                    Padding = new Padding(0, 8, 0, 0)
+                };
+
+                var btnClose = new SimpleButton { Text = Functions.TranslationManager.Translate("Đóng"), Width = 96, Height = 32 };
+                btnClose.Click += (s, e) => dlg.Close();
+                footer.Controls.Add(btnClose);
+
+                if (focusTarget != null)
+                {
+                    var btnGo = new SimpleButton { Text = Functions.TranslationManager.Translate("Đi tới trường cần sửa"), Width = 175, Height = 32 };
+                    btnGo.Click += (s, e) => { dlg.DialogResult = DialogResult.Retry; dlg.Close(); };
+                    footer.Controls.Add(btnGo);
+                }
+
+                dlg.Controls.Add(lbl);
+                dlg.Controls.Add(footer);
+                Functions.DesktopTypography.Apply(dlg);
+
+                if (dlg.ShowDialog(this) == DialogResult.Retry && focusTarget != null && focusTarget.CanFocus)
+                {
+                    focusTarget.Focus();
+                }
+            }
+        }
+
+        private async Task HandleContractIssueAsync(PayrollIssue issue)
+        {
+            if (issue == null) return;
+
+            if (issue.Args != null && issue.Args.TryGetValue("CONFLICT_SOHD", out object conflictObj) && conflictObj != null)
+            {
+                string conflictSoHd = conflictObj.ToString();
+                string text = Functions.TranslationManager.Translate(issue.Detail) + "\n\n" +
+                              Functions.TranslationManager.Translate("Việc cần làm: ") + Functions.TranslationManager.Translate(issue.ActionLabel);
+
+                bool openConflict = false;
+                using (var dlg = new XtraForm())
+                {
+                    dlg.Text = Functions.TranslationManager.Translate("Hợp đồng chồng lấn thời gian hiệu lực");
+                    dlg.StartPosition = FormStartPosition.CenterParent;
+                    dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                    dlg.MaximizeBox = false;
+                    dlg.MinimizeBox = false;
+                    dlg.Size = new Size(640, 240);
+                    dlg.Padding = new Padding(16);
+
+                    var lbl = new LabelControl
+                    {
+                        Dock = DockStyle.Fill,
+                        AutoSizeMode = LabelAutoSizeMode.None,
+                        Text = text
+                    };
+                    lbl.Appearance.TextOptions.WordWrap = DevExpress.Utils.WordWrap.Wrap;
+
+                    var footer = new FlowLayoutPanel
+                    {
+                        Dock = DockStyle.Bottom,
+                        Height = 46,
+                        FlowDirection = FlowDirection.RightToLeft,
+                        Padding = new Padding(0, 8, 0, 0)
+                    };
+
+                    var btnStay = new SimpleButton { Text = Functions.TranslationManager.Translate("Quay lại sửa hợp đồng này"), Width = 195, Height = 34 };
+                    btnStay.Click += (s, e) => dlg.Close();
+
+                    var btnOpenConflict = new SimpleButton { Text = Functions.TranslationManager.Translate("Mở hợp đồng bị trùng") + $" ({conflictSoHd})", Width = 250, Height = 34 };
+                    btnOpenConflict.Click += (s, e) => { openConflict = true; dlg.Close(); };
+
+                    footer.Controls.Add(btnStay);
+                    footer.Controls.Add(btnOpenConflict);
+                    dlg.Controls.Add(lbl);
+                    dlg.Controls.Add(footer);
+                    Functions.DesktopTypography.Apply(dlg);
+                    dlg.ShowDialog(this);
+                }
+
+                if (openConflict)
+                {
+                    int handle = gvDsHDLD.LocateByValue("SOHD", conflictSoHd);
+                    if (handle >= 0)
+                    {
+                        gvDsHDLD.FocusedRowHandle = handle;
+                        await LoadContractIntoEditorAsync(conflictSoHd);
+                        _them = false;
+                        showHide(false);
+                        splitContainer1.Panel1Collapsed = false;
+                        gcDsHDLD.Enabled = true;
+                        if (dtNgayKetThuc.Enabled) dtNgayKetThuc.Focus();
+                    }
+                }
+                return;
+            }
+
+            Control target = null;
+            if (issue.Args != null && issue.Args.TryGetValue("FIELD", out object fieldObj))
+            {
+                string field = fieldObj?.ToString();
+                if (field == "LOAIHD") target = cbLoaiHD;
+                else if (field == "LUONG_THOA_THUAN") target = spLuongThoaThuan;
+                else if (field == "NGAYKETTHUC") target = dtNgayKetThuc;
+                else if (field == "NGAYBATDAU") target = dtNgayBatDau;
+                else if (field == "MANV") target = searchMANV;
+            }
+
+            string msg = Functions.TranslationManager.Translate(issue.Detail) + "\n\n" +
+                         Functions.TranslationManager.Translate("Việc cần làm: ") + Functions.TranslationManager.Translate(issue.ActionLabel);
+            ShowFieldValidationDialog(msg, target);
         }
 
         private async void gvDsHDLD_Click(object sender, EventArgs e)
@@ -447,49 +655,54 @@ namespace QLyNSu
             {
                 var rowVal = gvDsHDLD.GetFocusedRowCellValue("SOHD");
                 if (rowVal == null) return;
-                _SOHD = rowVal.ToString();
-                string sohd = _SOHD;
-                var hd = await Task.Run(() => _hdld.getItem(sohd));
-                if (hd == null) return;
-
-                txtSoHD.Text = _SOHD;
-                dtNgayBatDau.Value = hd.NGAYBATDAU ?? DateTime.Now;
-                dtNgayKy.Value = hd.NGAYKY ?? DateTime.Now;
-                cbThoiHan.Text = hd.THOIHAN ?? "1 Năm";
-
-                bool isVoThoiHan = (hd.THOIHAN == "Vô thời hạn") || !hd.NGAYKETTHUC.HasValue;
-                if (isVoThoiHan)
-                {
-                    cbThoiHan.Text = "Vô thời hạn";
-                    dtNgayKetThuc.Enabled = false;
-                }
-                else
-                {
-                    dtNgayKetThuc.Value = hd.NGAYKETTHUC.Value;
-                    dtNgayKetThuc.Enabled = true;
-                }
-
-                spHeSoLuong.EditValue = hd.HESOLUONG ?? 1;
-                spLuongThoaThuan.EditValue = hd.LUONG_THOA_THUAN ?? 0;
-                spLanKy.EditValue = hd.LANKY ?? 1;
-                searchMANV.EditValue = hd.MANV;
-                if (hd.LOAIHD.HasValue)
-                {
-                    cbLoaiHD.SelectedValue = hd.LOAIHD.Value;
-                }
-                else
-                {
-                    cbLoaiHD.SelectedIndex = -1;
-                }
-                txtNoiDung.Text = StripRtfIfNeeded(hd.NOIDUNG);
-
-                if (hd.MANV.HasValue)
-                {
-                    await LoadPhuCapForNhanVienAsync(Convert.ToInt32(hd.MANV.Value));
-                }
-
-                _lstHD = await Task.Run(() => _hdld.getItem_FULL(sohd));
+                await LoadContractIntoEditorAsync(rowVal.ToString());
             }
+        }
+
+        private async Task LoadContractIntoEditorAsync(string sohd)
+        {
+            if (string.IsNullOrWhiteSpace(sohd)) return;
+            _SOHD = sohd;
+            var hd = await Task.Run(() => _hdld.getItem(sohd));
+            if (IsDisposed || Disposing || hd == null) return;
+
+            txtSoHD.Text = _SOHD;
+            dtNgayBatDau.Value = hd.NGAYBATDAU ?? DateTime.Now;
+            dtNgayKy.Value = hd.NGAYKY ?? DateTime.Now;
+            cbThoiHan.Text = hd.THOIHAN ?? "1 Năm";
+
+            bool isVoThoiHan = (hd.THOIHAN == "Vô thời hạn") || !hd.NGAYKETTHUC.HasValue;
+            if (isVoThoiHan)
+            {
+                cbThoiHan.Text = "Vô thời hạn";
+                dtNgayKetThuc.Enabled = false;
+            }
+            else
+            {
+                dtNgayKetThuc.Value = hd.NGAYKETTHUC.Value;
+                dtNgayKetThuc.Enabled = true;
+            }
+
+            spHeSoLuong.EditValue = hd.HESOLUONG ?? 1;
+            spLuongThoaThuan.EditValue = hd.LUONG_THOA_THUAN ?? 0;
+            spLanKy.EditValue = hd.LANKY ?? 1;
+            searchMANV.EditValue = hd.MANV;
+            if (hd.LOAIHD.HasValue)
+            {
+                cbLoaiHD.SelectedValue = hd.LOAIHD.Value;
+            }
+            else
+            {
+                cbLoaiHD.SelectedIndex = -1;
+            }
+            txtNoiDung.Text = StripRtfIfNeeded(hd.NOIDUNG);
+
+            if (hd.MANV.HasValue)
+            {
+                await LoadPhuCapForNhanVienAsync(Convert.ToInt32(hd.MANV.Value));
+            }
+
+            _lstHD = await Task.Run(() => _hdld.getItem_FULL(sohd));
         }
 
         private void cbThoiHan_SelectedIndexChanged(object sender, EventArgs e)

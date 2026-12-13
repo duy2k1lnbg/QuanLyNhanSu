@@ -142,6 +142,28 @@ namespace Bu.CLASS_SYSTEM
                     case 1: // ORA-00001
                         return ResolveUniqueConstraintMessage(fullExceptionText);
 
+                    case 20193: // CC_TOUCH_PERIOD (trigger CC_REV_*): kỳ công đã khóa sổ
+                        return "Kỳ công của ngày đang thao tác đã khóa sổ, nên không thể thêm/sửa/xóa lịch làm việc, đơn nghỉ, đơn tăng ca, " +
+                               "đơn điều chỉnh công, ca làm việc hay quy định tính công thuộc kỳ đó.\n\n" +
+                               "VIỆC CẦN LÀM: Mở Bảng công → chọn kỳ → Mở khóa (nếu lương chưa công bố) → thực hiện thay đổi → Công bố lại công → Khóa sổ lại. " +
+                               "Nếu đang sửa ca/quy định áp dụng nhiều tháng, hãy tạo phiên bản mới có ngày hiệu lực từ kỳ chưa khóa thay vì sửa bản cũ.";
+
+                    case 20021: // TRG_LOCK_LUONG_POLICY
+                    case 20022: // TRG_LOCK_BHXH_POLICY
+                    case 20023: // TRG_LOCK_BHXH_VUNG
+                    case 20024: // TRG_LOCK_CONGDOAN_POLICY
+                    case 20025: // TRG_LOCK_THUE_POLICY
+                    case 20026: // TRG_LOCK_THUE_BAC
+                        {
+                            var endDate = System.Text.RegularExpressions.Regex.Match(fullExceptionText, @"on or after (\d{4}-\d{2}-\d{2})");
+                            string extra = endDate.Success
+                                ? $"\n\nNgày hết hiệu lực phải từ {DateTime.ParseExact(endDate.Groups[1].Value, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture):dd/MM/yyyy} trở đi (ngày cuối của kỳ lương muộn nhất đã dùng chính sách này)."
+                                : "";
+                            return "Chính sách/biểu thuế/vùng lương này đã được dùng để tính bảng lương nên không được sửa nội dung hoặc xóa." + extra + "\n\n" +
+                                   "VIỆC CẦN LÀM: Chỉ đặt Ngày hết hiệu lực cho bản cũ (từ sau kỳ lương cuối đã dùng), rồi thêm chính sách mới có ngày hiệu lực ngay sau ngày đó. " +
+                                   "Không sửa tỷ lệ, mức giảm trừ, bậc thuế hay vùng lương của bản đã dùng.";
+                        }
+
                     case 2291: // ORA-02291
                         return "Không tìm thấy dữ liệu liên kết tham chiếu tương ứng trong hệ thống.";
 

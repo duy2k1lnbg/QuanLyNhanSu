@@ -143,6 +143,10 @@ namespace HRMS.Tests
             {
                 Assert.Ignore($"[TestTargetGuard] Skipped '{(purpose ?? "Database Mutation Test")}': {reason}");
             }
+            // QLNhanSu.edmx ghi cứng Schema="HR": chuyển hướng truy vấn LINQ của EF sang schema kiểm thử đang kết nối,
+            // nếu không EF sẽ đọc/ghi bảng "HR".* (dữ liệu thật) hoặc lỗi ORA-00942 khi không có quyền.
+            string liveSchema = (ConfigurationManager.AppSettings["LiveAppSchema"] ?? DefaultLiveSchema).Trim().ToUpperInvariant();
+            EfSchemaRedirect.Install(liveSchema, ExtractUserId(GetActiveConnectionString()));
         }
 
         /// <summary>

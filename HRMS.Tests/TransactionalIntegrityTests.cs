@@ -82,7 +82,7 @@ namespace HRMS.Tests
                 AttendanceUnresolvedAnomalies = 0
             };
 
-            var ex = Assert.Throws<InvalidOperationException>(() =>
+            var ex = Assert.Throws<PayrollIssueException>(() =>
             {
                 engine.CalculateSingleEmployeePayroll(
                     input,
@@ -99,8 +99,11 @@ namespace HRMS.Tests
                 );
             });
 
-            StringAssert.Contains("CẢNH BÁO", ex.Message);
-            StringAssert.Contains("chưa qua TimeSegmentationEngine", ex.Message);
+            // Lỗi có mã + việc cần làm, gắn đúng nhân viên.
+            Assert.AreEqual(PayrollIssueCatalog.E06, ex.Issue.Code);
+            Assert.AreEqual(1001m, ex.Issue.Manv);
+            StringAssert.Contains("3 ngày công chưa qua TimeSegmentationEngine", ex.Issue.Detail);
+            StringAssert.Contains("Công bố lại công", ex.Issue.ActionLabel);
         }
 
         [Test]
@@ -121,7 +124,7 @@ namespace HRMS.Tests
                 AttendanceUnresolvedAnomalies = 1 // 1 blocking anomaly!
             };
 
-            var ex = Assert.Throws<InvalidOperationException>(() =>
+            var ex = Assert.Throws<PayrollIssueException>(() =>
             {
                 engine.CalculateSingleEmployeePayroll(
                     input,
@@ -138,7 +141,10 @@ namespace HRMS.Tests
                 );
             });
 
-            StringAssert.Contains("bất thường chưa giải quyết", ex.Message);
+            Assert.AreEqual(PayrollIssueCatalog.E07, ex.Issue.Code);
+            Assert.AreEqual(1002m, ex.Issue.Manv);
+            StringAssert.Contains("bất thường chưa giải quyết", ex.Issue.Detail);
+            Assert.AreEqual("TB_CHAMCONG_BATTHUONG", ex.Issue.Args["TABLE"]);
         }
 
         [Test]
@@ -167,9 +173,12 @@ namespace HRMS.Tests
         [Test]
         public void Test_TinhLuongKyCong_202609()
         {
+            TestTargetGuard.EnsureSafeToMutate("Tính lương ghi TB_BANGLUONG (có thể xóa phiếu của NV bị bỏ qua)");
             var bangluongBus = new BANGLUONG();
             var res = bangluongBus.TinhLuongKyCong(202609, 1);
-            Assert.AreEqual("SUCCESS", res.STATUS);
+            // Từ 13/12/2026: NV thiếu dữ liệu bị bỏ qua thay vì làm hỏng cả kỳ.
+            Assert.That(res.STATUS, Is.EqualTo(PayrollRunResult.StatusSuccess).Or.EqualTo(PayrollRunResult.StatusPartial));
+            Assert.AreEqual(res.TOTAL_EMPLOYEES, res.SUCCESS_COUNT + res.SkippedEmployeeCount);
         }
 
         [Test]

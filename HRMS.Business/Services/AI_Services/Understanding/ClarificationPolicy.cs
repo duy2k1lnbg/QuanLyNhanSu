@@ -50,6 +50,12 @@ namespace Bu.Services.AI_Services.Core
                 if (candidate == null) return false;
                 e.ResolvedId = id; e.ResolvedName = candidate.Name; e.DepartmentId = candidate.DepartmentId; e.CompanyCode = candidate.CompanyCode; e.Status = "RESOLVED";
             }
+            else if (field == "POLICY_TOPIC")
+            {
+                r.Domain = "POLICY"; r.Operation = "LOOKUP"; r.Metric = null;
+                r.IsPolicyPure = true; r.HasPolicyIntent = true;
+                r.PolicyTopic = option.Value; r.PolicyQuery = option.Value;
+            }
             else if (field == "OPERATION" && (option.Value == "VIEW" || option.Value == "SUM")) r.Operation = option.Value;
             else if (field == "METRIC" && (option.Value == "THUCLANH" || option.Value == "LUONG_CONG_THUCTE")) r.Metric = option.Value;
             else return false;

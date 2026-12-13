@@ -425,6 +425,10 @@ namespace HRMS.Tests
         [Test]
         public void Scenario15_TimesheetLock_ProhibitsPayrollRecalculation()
         {
+            // Test này sửa TB_KYCONG (kể cả kỳ 202610) nên chỉ chạy trên schema kiểm thử.
+            // Lưu ý 13/12/2026: kỳ 999912 không hợp lệ (năm > 2100) và KHOA=1 là điều kiện BẮT BUỘC để tính lương,
+            // nên kỳ vọng cũ "đã bị khóa" không còn đúng; cần viết lại theo khóa bất biến sau công bố (LUONG_CONGBO_LOCKED).
+            TestTargetGuard.EnsureSafeToMutate("Scenario15 sửa TB_KYCONG");
             const int testMaKyCong = 999912;
             var bangLuong = new BANGLUONG();
             using (var db = new DA.MyEntities())

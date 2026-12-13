@@ -1,10 +1,12 @@
-﻿using System.Threading.Tasks;
+using System.Threading.Tasks;
+using Bu.CLASS_PAYROLL;
 using Bu.CLASS_SYSTEM;
 using DA;
 using DevExpress.XtraEditors;
 using Oracle.ManagedDataAccess.Client;
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
 
@@ -32,8 +34,115 @@ namespace QLyNSu.FORM_CHAMCONG
                 catch (Exception error) { Functions.FormDataLoader.ShowLoadError(this, error); }
             };
             bar1.AddItem(manage);
+            var verifyBtn = new DevExpress.XtraBars.BarButtonItem(barManager1, Functions.TranslationManager.Translate("Kiểm tra chính sách"));
+            verifyBtn.ItemClick += async (s, e) => await VerifyPoliciesAndShowDialogAsync();
+            bar1.AddItem(verifyBtn);
             Functions.DesktopTypography.Apply(this, barManager1);
             this.FormClosing += FrmCauHinhLuong_FormClosing;
+        }
+
+        private async Task OpenPolicyEditorAsync(string tableName)
+        {
+            if (!UserSession.CanView("F_CC_BANGLUONG")) return;
+            using (var editor = new FrmPayrollDataEditor(DateTime.Today.Year * 100 + DateTime.Today.Month, tableName ?? "TB_CHINH_SACH_LUONG"))
+                await Functions.ChildFormWindow.ShowAsync(this, editor);
+            if (!IsDisposed) await LoadData();
+        }
+
+        private async Task VerifyPoliciesAndShowDialogAsync()
+        {
+            try
+            {
+                var issues = await Functions.FormDataLoader.ReadAsync(this, () => new PayrollPreparationDataService().InspectPolicyIntegrity());
+                if (IsDisposed || Disposing) return;
+
+                if (issues.Count == 0)
+                {
+                    XtraMessageBox.Show(
+                        this,
+                        Functions.TranslationManager.Translate("Toàn bộ chính sách lương, BHXH (đủ 4 vùng), công đoàn và biểu thuế tháng (đủ 5 bậc liên tục) hiện đều hợp lệ, không trùng khoảng hiệu lực."),
+                        Functions.TranslationManager.Translate("Kiểm tra chính sách"),
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                    return;
+                }
+
+                string targetTable = null;
+                using (var dlg = new XtraForm())
+                {
+                    dlg.Text = Functions.TranslationManager.Translate("Phát hiện lỗi cấu hình chính sách") + $" ({issues.Count})";
+                    dlg.StartPosition = FormStartPosition.CenterParent;
+                    dlg.Size = new Size(860, 440);
+                    dlg.MinimumSize = new Size(720, 340);
+                    dlg.Padding = new Padding(16);
+
+                    var lbl = new LabelControl
+                    {
+                        Dock = DockStyle.Top,
+                        AutoSizeMode = LabelAutoSizeMode.Vertical,
+                        Padding = new Padding(4, 4, 4, 10),
+                        Text = Functions.TranslationManager.Translate($"Phát hiện {issues.Count} lỗi cấu hình chính sách cần sửa trước khi tính lương:")
+                    };
+                    lbl.Appearance.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
+                    lbl.Appearance.Options.UseFont = true;
+
+                    var grid = new DevExpress.XtraGrid.GridControl { Dock = DockStyle.Fill };
+                    var view = new DevExpress.XtraGrid.Views.Grid.GridView(grid);
+                    grid.MainView = view;
+                    view.OptionsBehavior.Editable = false;
+                    view.OptionsView.ShowGroupPanel = false;
+                    view.OptionsView.RowAutoHeight = true;
+                    view.OptionsView.ColumnAutoWidth = true;
+                    var memo = new DevExpress.XtraEditors.Repository.RepositoryItemMemoEdit();
+                    grid.RepositoryItems.Add(memo);
+
+                    var rows = issues.Select(i => new
+                    {
+                        MaLoi = i.Code,
+                        ChiTiet = Functions.TranslationManager.Translate(i.Detail),
+                        HuongDan = Functions.TranslationManager.Translate(i.ActionLabel),
+                        TableName = i.Args != null && i.Args.TryGetValue("TABLE", out var tbl) ? Convert.ToString(tbl) : "TB_CHINH_SACH_LUONG"
+                    }).ToList();
+                    grid.DataSource = rows;
+                    view.PopulateColumns();
+                    if (view.Columns["MaLoi"] != null) { view.Columns["MaLoi"].Caption = Functions.TranslationManager.Translate("Mã lỗi"); view.Columns["MaLoi"].Width = 140; }
+                    if (view.Columns["ChiTiet"] != null) { view.Columns["ChiTiet"].Caption = Functions.TranslationManager.Translate("Bản ghi & chi tiết lỗi"); view.Columns["ChiTiet"].Width = 360; view.Columns["ChiTiet"].ColumnEdit = memo; }
+                    if (view.Columns["HuongDan"] != null) { view.Columns["HuongDan"].Caption = Functions.TranslationManager.Translate("Việc cần làm"); view.Columns["HuongDan"].Width = 300; view.Columns["HuongDan"].ColumnEdit = memo; }
+                    if (view.Columns["TableName"] != null) view.Columns["TableName"].Visible = false;
+                    Functions.DesktopTypography.Grid(view);
+
+                    var footer = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 8, 0, 0) };
+                    var btnClose = new SimpleButton { Text = Functions.TranslationManager.Translate("Đóng"), Width = 96, Height = 34 };
+                    btnClose.Click += (s, ev) => dlg.Close();
+
+                    var btnFix = new SimpleButton { Text = Functions.TranslationManager.Translate("Mở trình chỉnh sửa chính sách"), Width = 225, Height = 34 };
+                    btnFix.Click += (s, ev) =>
+                    {
+                        targetTable = Convert.ToString(view.GetFocusedRowCellValue("TableName")) ?? "TB_CHINH_SACH_LUONG";
+                        dlg.Close();
+                    };
+
+                    footer.Controls.Add(btnClose);
+                    footer.Controls.Add(btnFix);
+                    dlg.Controls.Add(grid);
+                    dlg.Controls.Add(lbl);
+                    dlg.Controls.Add(footer);
+                    Functions.DesktopTypography.Apply(dlg);
+                    dlg.ShowDialog(this);
+                }
+
+                if (!string.IsNullOrWhiteSpace(targetTable))
+                {
+                    await OpenPolicyEditorAsync(targetTable);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                string lockMsg = PayrollValidationIssues.TryFormatOraclePolicyLockError(ex);
+                string msg = lockMsg ?? ErrorHelper.ResolveUserFriendlyMessage(ex, "kiểm tra chính sách lương");
+                XtraMessageBox.Show(this, Functions.TranslationManager.Translate(msg), Functions.TranslationManager.Translate("Lỗi kiểm tra chính sách"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         }
 
         private async void FrmCauHinhLuong_Load(object sender, EventArgs e)
@@ -47,6 +156,14 @@ namespace QLyNSu.FORM_CHAMCONG
                 if (item == null || gvKhoanLuong.FocusedColumn != colTenKhoan || string.IsNullOrEmpty(item.MaKhoan) || !item.MaKhoan.StartsWith("PC_"))
                 {
                     ev.Cancel = true;
+                }
+            };
+            gvChinhSach.DoubleClick += async (s, ev) =>
+            {
+                var row = gvChinhSach.GetFocusedRow() as ChinhSachConfigItem;
+                if (row != null && !string.IsNullOrWhiteSpace(row.TargetTable))
+                {
+                    await OpenPolicyEditorAsync(row.TargetTable);
                 }
             };
             Functions.TranslationManager.Translate(this);
@@ -299,8 +416,8 @@ namespace QLyNSu.FORM_CHAMCONG
                 gcQuyTac.DataSource = listQuyTac;
                 gvQuyTac.OptionsBehavior.Editable = false; // Tham số quy tắc luật định chỉ đọc
 
-                // 3. Chính Sách Lương & Tham Số Pháp Lý
-                var inspections = Bu.CLASS_PAYROLL.PolicyResolver.InspectAllPolicyGroups(DateTime.Today);
+                // 3. Chính Sách Lương & Tham Số Pháp Lý (dùng hàm kiểm tra dùng chung ở PayrollValidator)
+                var inspections = Bu.CLASS_PAYROLL.PayrollValidator.InspectPolicyGroups(DateTime.Today);
                 var listChinhSach = new List<ChinhSachConfigItem>();
 
                 foreach (var insp in inspections)
@@ -310,9 +427,29 @@ namespace QLyNSu.FORM_CHAMCONG
                         TenChinhSach = insp.GroupName,
                         GiaTri = insp.Status == Bu.CLASS_PAYROLL.PolicyGroupStatus.Ready ? insp.ValueSummary : insp.StatusDisplay,
                         HieuLuc = insp.Status == Bu.CLASS_PAYROLL.PolicyGroupStatus.Ready ? (insp.EffectivePeriod ?? "Đang hiệu lực") : "Chưa áp dụng",
-                        VanBan = insp.Status == Bu.CLASS_PAYROLL.PolicyGroupStatus.Ready ? (insp.LegalReference ?? "Quy chế công ty") : insp.ActionRequired
+                        VanBan = insp.Status == Bu.CLASS_PAYROLL.PolicyGroupStatus.Ready ? (insp.LegalReference ?? "Quy chế công ty") : insp.ActionRequired,
+                        TargetTable = insp.PrimaryTable
                     });
                 }
+
+                // Kiểm tra bổ sung: trùng khoảng hiệu lực, thiếu vùng BHXH, thiếu/hở 5 bậc thuế tháng
+                try
+                {
+                    var integrityIssues = await Functions.FormDataLoader.ReadAsync(this, () => new PayrollPreparationDataService().InspectPolicyIntegrity());
+                    foreach (var issue in integrityIssues)
+                    {
+                        string tbl = issue.Args != null && issue.Args.TryGetValue("TABLE", out var t) ? Convert.ToString(t) : "TB_CHINH_SACH_LUONG";
+                        listChinhSach.Add(new ChinhSachConfigItem
+                        {
+                            TenChinhSach = "[Cảnh báo] " + (issue.Title ?? issue.Code),
+                            GiaTri = issue.Detail,
+                            HieuLuc = "Cần xử lý trước khi tính lương",
+                            VanBan = issue.ActionLabel,
+                            TargetTable = tbl
+                        });
+                    }
+                }
+                catch { }
 
                 _hasPolicySchema = inspections.All(i => i.Status == Bu.CLASS_PAYROLL.PolicyGroupStatus.Ready);
                 gcChinhSach.DataSource = listChinhSach;
@@ -429,8 +566,24 @@ namespace QLyNSu.FORM_CHAMCONG
             catch (Exception ex)
             {
                 // Giữ nguyên dữ liệu nhập trên lưới khi gặp lỗi lưu để người dùng không bị mất dữ liệu
-                string msg = ErrorHelper.ResolveUserFriendlyMessage(ex, "Lưu cấu hình danh mục lương");
-                XtraMessageBox.Show(msg, "Lỗi lưu cấu hình", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                string lockMsg = PayrollValidationIssues.TryFormatOraclePolicyLockError(ex);
+                string msg = lockMsg ?? ErrorHelper.ResolveUserFriendlyMessage(ex, "Lưu cấu hình danh mục lương");
+                if (lockMsg != null)
+                {
+                    if (XtraMessageBox.Show(
+                        this,
+                        Functions.TranslationManager.Translate(msg) + "\n\n" + Functions.TranslationManager.Translate("Mở trình chỉnh sửa chính sách để tạo chính sách mới và đặt ngày hết hiệu lực cho bản cũ?"),
+                        Functions.TranslationManager.Translate("Chính sách đã dùng tính lương"),
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning) == DialogResult.Yes)
+                    {
+                        await OpenPolicyEditorAsync("TB_CHINH_SACH_LUONG");
+                    }
+                }
+                else
+                {
+                    XtraMessageBox.Show(this, Functions.TranslationManager.Translate(msg), Functions.TranslationManager.Translate("Lỗi lưu cấu hình"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
             }
             finally
             {
@@ -477,6 +630,7 @@ namespace QLyNSu.FORM_CHAMCONG
             public string GiaTri { get; set; }
             public string HieuLuc { get; set; }
             public string VanBan { get; set; }
+            public string TargetTable { get; set; }
         }
     }
 }

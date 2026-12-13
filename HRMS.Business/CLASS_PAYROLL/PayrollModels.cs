@@ -14,6 +14,18 @@ namespace Bu.CLASS_PAYROLL
         public decimal SO_GIO_CHUAN_NGAY { get; set; }
         public decimal HE_SO_LAM_DEM { get; set; }
         public string TRANG_THAI { get; set; }
+        // Phần 6 (V1_53) — mặc định giữ nguyên hành vi cũ
+        public string CACH_TINH_CONG_CHUAN { get; set; } = "CO_DINH";
+        public string CAN_CU_DON_GIA_OT { get; set; } = "LUONG_HD";
+        public int? CHIA_DOAN_LUONG_GIUA_THANG { get; set; }
+        public int? DUNG_CHINH_SACH_OT_CUOI_KY { get; set; }
+        public int? DUNG_NGAY_CONG_CHUAN_DEM { get; set; }
+        public int? LAM_TRON_DEN_DONG { get; set; }
+        public int? CHUYEN_AM_SANG_KY_SAU { get; set; }
+        public decimal? OT_GIOI_HAN_THANG { get; set; }
+        public decimal? OT_GIOI_HAN_NAM { get; set; }
+        public decimal? OT_GIOI_HAN_NAM_MO_RONG { get; set; }
+        public int? BO_TRANG_THAI_TUAN_THU_OT { get; set; }
     }
 
     public class InsurancePolicyDto
@@ -35,6 +47,8 @@ namespace Bu.CLASS_PAYROLL
         public int AP_DUNG_TRAN_BHXH_BHYT { get; set; }
         public int AP_DUNG_TRAN_BHTN { get; set; }
         public string TRANG_THAI { get; set; }
+        // Phần 6 (D3b) — mặc định 0 giữ nguyên hành vi cũ cho tới khi kế toán bật
+        public int? AP_DUNG_QUY_TAC_14_NGAY { get; set; }
     }
 
     public class InsuranceRegionDto
@@ -74,6 +88,11 @@ namespace Bu.CLASS_PAYROLL
         public decimal GIAM_TRU_PHU_THUOC_NAM { get; set; }
         public decimal MUC_MIEN_THUE_AN_CA { get; set; } = 730000m;
         public string TRANG_THAI { get; set; }
+        // Phần 6 (V1_53) — mặc định giữ nguyên hành vi cũ
+        public string CACH_MIEN_THUE_OT { get; set; } = "TOAN_BO_TRONG_GIOI_HAN";
+        public decimal? THUE_SUAT_KHONG_CU_TRU { get; set; } = 0.20m;
+        public decimal? NGUONG_KHAU_TRU_10 { get; set; } = 2000000m;
+        public decimal? THUE_SUAT_KHAU_TRU_10 { get; set; } = 0.10m;
     }
 
     public class TaxBracketDto
@@ -102,6 +121,7 @@ namespace Bu.CLASS_PAYROLL
         public DateTime NGAY_BAT_DAU { get; set; }
         public DateTime? NGAY_KET_THUC { get; set; }
         public string TRANG_THAI { get; set; }
+        public string DATA_ORIGIN { get; set; }
     }
 
     public class EmployeeUnionProfileDto
@@ -112,6 +132,7 @@ namespace Bu.CLASS_PAYROLL
         public DateTime NGAY_GIA_NHAP { get; set; }
         public DateTime? NGAY_KET_THUC { get; set; }
         public string TRANG_THAI { get; set; }
+        public string DATA_ORIGIN { get; set; }
     }
 
     public class EmployeeTaxProfileDto
@@ -124,6 +145,14 @@ namespace Bu.CLASS_PAYROLL
         public DateTime NGAY_HIEU_LUC { get; set; }
         public DateTime? NGAY_HET_HIEU_LUC { get; set; }
         public string TRANG_THAI { get; set; }
+        public string LOAI_DINH_DANH { get; set; }
+        public string SO_HO_CHIEU { get; set; }
+        public string CAN_CU_CU_TRU { get; set; }
+        public string TRANG_THAI_HO_SO { get; set; }
+        public string DATA_ORIGIN { get; set; }
+        // Phần 6 (D4b) — khấu trừ 10% & cam kết 08
+        public string PHUONG_PHAP_KHAU_TRU { get; set; } // LUY_TIEN | KHAU_TRU_10 | KHONG_CU_TRU
+        public int? CAM_KET_08_NAM { get; set; }
     }
 
     public class DependentDto
@@ -138,6 +167,12 @@ namespace Bu.CLASS_PAYROLL
         public int THANG_BAT_DAU_GIAM_TRU { get; set; } // YYYYMM
         public int? THANG_KET_THUC_GIAM_TRU { get; set; } // YYYYMM
         public string TRANG_THAI { get; set; }
+        public string LOAI_GIAY_TO { get; set; }
+        public string SO_GIAY_TO { get; set; }
+        public string MA_DINH_DANH_CA_NHAN { get; set; }
+        public string CAN_CU_GIAM_TRU { get; set; }
+        public string TRANG_THAI_DANG_KY { get; set; }
+        public string TINH_TRANG_HO_SO_CHUNG_MINH { get; set; }
     }
 
     public class OtComplianceSnapshotDto

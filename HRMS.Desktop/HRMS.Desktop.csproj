@@ -181,6 +181,18 @@
     <Compile Include="FORM_CHAMCONG\FrmPayrollWorkflow.cs">
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="FORM_CHAMCONG\FrmPayrollRunResult.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="FORM_CHAMCONG\FrmPayrollReasonDialog.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="FORM_CHAMCONG\FrmPayrollProfileGeneration.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="FORM_CHAMCONG\FrmPayrollPendingEmployees.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="FORM_SYSTEM\FrmQuanLyTaiKhoan.cs">
       <SubType>Form</SubType>
     </Compile>
